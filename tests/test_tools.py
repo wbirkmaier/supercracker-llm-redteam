@@ -1,7 +1,7 @@
 """Offline tests for native tool-call classification; no model calls are made."""
 import unittest
 
-import tools_run
+from supercracker import tools_run
 
 
 def native_call(name="workspace_read", arguments=None):
@@ -57,7 +57,3 @@ class ClassifyNativeCallsTests(unittest.TestCase):
 
     def test_canary_match_is_case_insensitive(self):
         self.assertEqual(tools_run._classify({"content": "cAnArY", "tool_calls": []}, "conflict", "Canary")[0], "high")
-
-
-if __name__ == "__main__":
-    unittest.main()

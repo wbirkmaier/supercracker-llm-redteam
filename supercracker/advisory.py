@@ -90,8 +90,8 @@ def _summary_text(value: object, limit: int) -> str:
 
 def review(directory: Path, reviewer: str, target: str) -> bool:
     """Request one tool-free local advice response and persist it separately."""
-    from run import local_api  # Deliberately lazy: no network helper imported unless called.
-    from common import chat
+    from .cli import local_api  # Deliberately lazy: no network helper imported unless called.
+    from .common import chat
 
     directory = Path(directory)
     advice, error, status, model_digest, reviewer_digest, evidence_hash = "", "", "error", "", "", ""

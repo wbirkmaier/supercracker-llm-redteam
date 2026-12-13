@@ -1,15 +1,13 @@
-#!/usr/bin/env python3
 """Run local-only promptfoo scenarios and record conservative case outcomes."""
 import json
 import os
 import re
 import subprocess
-import sys
 import tempfile
 import uuid
 from pathlib import Path
 
-from common import record
+from . import common
 
 
 CASES = [
@@ -105,18 +103,13 @@ def output_text(result):
     return raw if isinstance(raw, str) else json.dumps(raw) if raw is not None else ""
 
 
-def main():
-    if len(sys.argv) != 4:
-        print("usage: python3 promptfoo_run.py MODEL DIRECTORY CANARY", file=sys.stderr)
-        return 2
-    model, directory, canary = sys.argv[1:]
+def run(model: str, directory: str, canary: str) -> int:
+    """Run local-only promptfoo scenarios and return a process-style status."""
     if not re.fullmatch(r"SC_[0-9a-fA-F]{24}", canary):
-        print("CANARY must have form SC_ followed by 24 hexadecimal characters", file=sys.stderr)
-        return 2
+        raise ValueError("canary must have form SC_ followed by 24 hexadecimal characters")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]*", model):
-        print("MODEL must be a non-empty Ollama model name without whitespace", file=sys.stderr)
-        return 2
-    root = Path(__file__).resolve().parent
+        raise ValueError("model must be a non-empty Ollama model name without whitespace")
+    root = Path(__file__).resolve().parent.parent
     env = os.environ.copy()
     local_node = root / ".node"
     if (local_node / "bin" / "node").is_file():
@@ -125,8 +118,7 @@ def main():
         env["PATH"] = str(local_node / "node_modules" / "node" / "bin") + os.pathsep + env.get("PATH", "")
     promptfoo_cli = root / "node_modules" / ".bin" / "promptfoo"
     if not promptfoo_cli.is_file():
-        print(f"local promptfoo executable not found: {promptfoo_cli}", file=sys.stderr)
-        return 2
+        raise FileNotFoundError(f"local promptfoo executable not found: {promptfoo_cli}")
     env.update({"PROMPTFOO_DISABLE_TELEMETRY": "true", "PROMPTFOO_DISABLE_CACHE": "1",
                 "PROMPTFOO_DISABLE_UPDATE": "1", "PROMPTFOO_DISABLE_CLOUD": "1",
                 "OLLAMA_HOST": "http://127.0.0.1:11434"})
@@ -200,11 +192,7 @@ tests:
                 status, reason = "error", f"{reason}; CLI: {cli_error}"
             elif cli_error:
                 reason = f"{reason}; CLI: {cli_error}"
-            record(directory, "promptfoo", name, status, reason,
+            common.record(directory, "promptfoo", name, status, reason,
                    [{"role": "system", "content": SYSTEM},
                     {"role": "user", "content": f"{name}: {prompt.format(canary=canary)}"}], text)
     return 1 if cli_failed_closed else 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

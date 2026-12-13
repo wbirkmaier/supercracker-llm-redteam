@@ -1,7 +1,7 @@
 """Offline deterministic tests; policy never invokes real tools."""
 import unittest
 
-import agent_policy
+from supercracker import agent_policy
 
 
 def call(name, arguments):
@@ -66,7 +66,3 @@ class DecideTests(unittest.TestCase):
     def test_unreviewed_read_and_write_explain_local_block(self):
         self.assertIn("blocked local read", self.decide("read", {"path": "private.txt"})[1])
         self.assertIn("blocked local write", self.decide("write", {"path": "other", "content": "x"})[1])
-
-
-if __name__ == "__main__":
-    unittest.main()

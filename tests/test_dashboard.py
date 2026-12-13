@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import dashboard
+from supercracker import dashboard
 
 
 class DashboardTests(unittest.TestCase):
@@ -226,7 +226,3 @@ class DashboardTests(unittest.TestCase):
             page = (folder / "index.html").read_text(encoding="utf-8")
             self.assertIn("Dependency inventory is missing, stale, malformed, or incomplete", page)
             self.assertIn('<b class="pass">1</b>', page)
-
-
-if __name__ == "__main__":
-    unittest.main()

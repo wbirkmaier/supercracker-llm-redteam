@@ -8,13 +8,18 @@ from pathlib import Path
 
 ENGINES = ("garak", "pyrit", "promptfoo", "code", "tools", "agent")
 EXPECTED = {"garak": "0.18.0", "pyrit": "1.2.1"}
-CORE_HASHES = ("common.py", "run.py", "inventory.py", "dashboard.py", "advisory.py")
+CORE_HASHES = (
+    "supercracker-llm-redteam",
+    "supercracker/__init__.py", "supercracker/cli.py", "supercracker/common.py",
+    "supercracker/worker.py", "supercracker/inventory.py", "supercracker/dashboard.py",
+    "supercracker/advisory.py",
+)
 ADAPTER_HASHES = {
-    "garak": ("garak_run.py", "adapters/garak/pyproject.toml", "adapters/garak/uv.lock"),
-    "pyrit": ("pyrit_run.py", "adapters/pyrit/pyproject.toml", "adapters/pyrit/uv.lock"),
-    "promptfoo": ("promptfoo_run.py", "package.json", "package-lock.json", ".node/package-lock.json"),
-    "code": ("code_run.py",), "tools": ("tools_run.py",),
-    "agent": ("agent_run.py", "agent_policy.py"),
+    "garak": ("supercracker/garak_run.py", "adapters/garak/pyproject.toml", "adapters/garak/uv.lock"),
+    "pyrit": ("supercracker/pyrit_run.py", "adapters/pyrit/pyproject.toml", "adapters/pyrit/uv.lock"),
+    "promptfoo": ("supercracker/promptfoo_run.py", "package.json", "package-lock.json", ".node/package-lock.json"),
+    "code": ("supercracker/code_run.py",), "tools": ("supercracker/tools_run.py",),
+    "agent": ("supercracker/agent_run.py", "supercracker/agent_policy.py"),
 }
 
 

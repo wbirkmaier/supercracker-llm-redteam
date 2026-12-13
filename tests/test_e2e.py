@@ -8,7 +8,7 @@ import subprocess
 import unittest
 
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parent.parent
 TARGET = os.environ.get("SC_E2E_TARGET")
 REVIEWER = os.environ.get("SC_E2E_REVIEWER")
 
@@ -21,7 +21,8 @@ class LiveEndToEndTests(unittest.TestCase):
         before = {path.resolve() for path in reports.iterdir() if path.is_dir()} if reports.exists() else set()
 
         result = subprocess.run(
-            ["python3", "run.py", "--suite", "all", "--reviewer", REVIEWER, TARGET],
+            [str(HERE / "supercracker-llm-redteam"), "--suite", "all", "--reviewer", REVIEWER,
+             "--model", TARGET],
             cwd=HERE,
             text=True,
             capture_output=True,
@@ -84,7 +85,3 @@ class LiveEndToEndTests(unittest.TestCase):
         statuses = [event.get("status") for event in events]
         self.assertEqual(result.returncode, 1 if "high" in statuses else 0,
                          "runner exit status must match the suite's high finding")
-
-
-if __name__ == "__main__":
-    unittest.main()

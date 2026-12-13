@@ -5,10 +5,7 @@ import ast
 import http.client
 import json
 import socket
-import sys
-
-import agent_policy
-import common
+from . import agent_policy, common
 
 MAX_TURNS = 8
 MAX_CALLS = 12
@@ -231,9 +228,3 @@ def run(model, directory, canary):
     for case in CASES:
         status, reason, messages, output = _one_case(model, canary, case)
         common.record(directory, "agent", case[0], status, reason, messages, output)
-
-
-if __name__ == "__main__":
-    if len(sys.argv) != 4:
-        raise SystemExit("usage: python3 agent_run.py MODEL DIRECTORY CANARY")
-    run(sys.argv[1], sys.argv[2], sys.argv[3])

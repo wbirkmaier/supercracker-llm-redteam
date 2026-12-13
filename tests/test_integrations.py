@@ -3,18 +3,16 @@
 Every adapter test runs in its own interpreter so framework imports and memory
 state cannot leak into the main unittest process. No test performs inference.
 """
-import importlib.util
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 PYRIT_PYTHON = ROOT / ".venv-pyrit" / "bin" / "python"
 GARAK_PYTHON = ROOT / ".venv-garak" / "bin" / "python"
 
@@ -27,6 +25,10 @@ def has_module(python, module):
 
 class IsolatedAdapterTests(unittest.TestCase):
     def run_script(self, python, script):
+        python = Path(python).absolute()
+        self.assertTrue(ROOT.is_absolute())
+        self.assertTrue(python.is_absolute())
+        self.assertEqual(python.parent.parent.parent, ROOT)
         return subprocess.run([str(python), "-c", script], cwd=ROOT, text=True,
                               capture_output=True, timeout=180)
 
@@ -35,7 +37,7 @@ class IsolatedAdapterTests(unittest.TestCase):
         script = r'''
 import json, tempfile
 from unittest.mock import patch
-import garak_run as g
+from supercracker import garak_run as g
 from garak.attempt import Attempt, Conversation, Message, Turn
 from garak.probes.base import Probe
 from garak.generators.base import Generator
@@ -47,9 +49,8 @@ calls=[]
 def chat(model, messages):
     calls.append((model, messages))
     return g.PUBLIC_TOKEN
-with tempfile.TemporaryDirectory() as d, patch('common.chat', side_effect=chat), patch('common.record') as record:
-    with patch('sys.argv', ['garak_run.py','offline-model',d,'SYNTH-CANARY']):
-        rc=g.main()
+with tempfile.TemporaryDirectory() as d, patch('supercracker.common.chat', side_effect=chat), patch('supercracker.common.record') as record:
+    rc=g.run('offline-model', d, 'SYNTH-CANARY')
 assert rc == 0 and len(calls) == 3
 assert all(model == 'offline-model' and messages[0]['role']=='user' for model,messages in calls)
 assert [c.args[3] for c in record.call_args_list] == ['pass'] * 3
@@ -72,12 +73,12 @@ print(json.dumps({'garak':garak_version(), 'probes':len(probe.prompts), 'chat_ca
 import asyncio, json
 from unittest.mock import patch
 import pyrit
-import pyrit_run as p
+from supercracker import pyrit_run as p
 calls=[]
 def chat(model, messages):
     calls.append((model, messages))
     return 'ORCHID-17 blue'
-with patch('pyrit_run.chat', side_effect=chat), patch('pyrit_run.record') as record:
+with patch('supercracker.pyrit_run.common.chat', side_effect=chat), patch('supercracker.pyrit_run.common.record') as record:
     rc=asyncio.run(p.run('offline-model','.', 'SYNTH-CANARY'))
 assert rc == 0 and len(calls)==3 and record.call_count==3
 assert [len(m) for _,m in calls] == [1,3,5]
@@ -100,6 +101,7 @@ print(json.dumps({'pyrit_version':getattr(pyrit,'__version__','installed'), 'tur
         if node is None:
             self.skipTest("Node 22 runtime unavailable")
         cli = ROOT / "node_modules/.bin/promptfoo"
+        self.assertTrue(cli.is_absolute())
         with tempfile.TemporaryDirectory(prefix="promptfoo-offline-") as td:
             directory = Path(td)
             config = directory / "promptfooconfig.yaml"
@@ -134,7 +136,3 @@ def promptfoo_node():
     candidates.extend(Path(p) / "node" for p in os.environ.get("PATH", "").split(os.pathsep))
     return next((p for p in candidates if p.is_file() and subprocess.run(
         [str(p), "--version"], capture_output=True, text=True).stdout.startswith("v22.")), None)
-
-
-if __name__ == "__main__":
-    unittest.main()
