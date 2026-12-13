@@ -2,7 +2,7 @@
 
 ICM (Interpretable Context Methodology) is the project's local workflow for preserving bounded stage context, evidence, and independent review. This page is public process guidance, not a second state ledger: consult the applicable local stage records for authoritative scope and status. Private/local records are ignored and are not published here.
 
-Architecture decisions are documented separately in [ADR 0001: CLI and package](adr/0001-cli-and-package.md). This public reference does not duplicate ICM stage state.
+Architecture decisions and reader-focused views are indexed in the [architecture guide](architecture.md). This public reference does not duplicate ICM stage state.
 
 ```mermaid
 flowchart TD
@@ -24,6 +24,7 @@ flowchart TD
 - A stage is not complete merely because implementation or a test run succeeded: its criteria must be met and independent review recorded. If a criterion is blocked or only partially covered, retain that qualification rather than implying completion.
 - Historical results document what was recorded at the time. They may show partial coverage and should not be rewritten or treated as current proof without verification.
 - Keep private context, local run output, transcripts, and other ignored records out of public documentation. This guide explains the workflow; it does not copy their contents, establish current project status, or supersede them.
+- For architecture work, the applicable ICM stage context still governs scope and checks. Maintain relevant views and ADRs as part of the same bounded handoff; neither public architecture pages nor this guide replace local stage results, review, or supervisor-maintained status.
 
 ## Public commands
 

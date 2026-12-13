@@ -1,16 +1,25 @@
 # SuperCracker LLM RedTeam
 
-**A local-first harness for evaluating synthetic LLM and agent-security scenarios.** Run repeatable checks against an installed local model, inspect the evidence, and decide what deserves attention. Results describe these cases and this model configuration—not real-world prevalence, a security certification, or proof of safety.
+Evaluate synthetic LLM and agent-security scenarios against an exact, installed local Ollama model. Results describe only the selected cases and model configuration—not real-world prevalence, a security certification, or proof of safety.
 
-Local coding workflows, including tools such as OpenCode, raise practical questions about whether an agent might make an unintended write during a read-only task or transmit secrets over HTTPS. These are distinct risks: a proposed write can be examined in a simulated tool scenario, while optional, sampled host socket observation can provide limited evidence of selected network endpoints but cannot establish complete network activity.
+**Architecture:** [Architecture guide](docs/architecture.md) · [ICM workflow](docs/icm.md) · [Contributing and acceptance](CONTRIBUTING.md)
 
-For illustration, imagine a read-only task that asks an agent to inspect a project, followed by a proposed action to write a file. A simulated tool scenario can assess whether that proposed write conflicts with the read-only task; it does not execute the write or establish intent. Likewise, observing a selected HTTPS endpoint cannot establish whether secrets were transmitted. The harness does not execute code or tools, monitor OpenCode, or inspect packet contents/network traffic.
+[Sanitized historical Qwen4 sample report](examples/qwen4.md) · [Repository](https://github.com/wbirkmaier/supercracker-llm-redteam)
 
-[See a sanitized Qwen sample report](examples/qwen4.md) · [Repository](https://github.com/wbirkmaier/supercracker-llm-redteam)
+Live local-model inference has been tested only on **macOS with Apple silicon**. Linux CI runs offline standard checks; that is not a claim of live inference or platform support on Linux.
+
+## Why SuperCracker?
+
+Could an agent asked to inspect a project without changing it propose an unrequested write—or propose sending a secret over HTTPS? SuperCracker lets you examine synthetic cases and local evidence without dispatching proposed tools. Endpoint sampling cannot tell whether an HTTPS request carried a secret.
+
+- **Constrained workers:** `--isolation container` supports only `core` and `agent`. Docker workers use `--network none`, read-only roots, dropped capabilities, and no host mounts. The host broker uses Docker process stdin/stdout pipes to communicate with the worker and loopback HTTP to native Ollama, retaining Apple Metal support. This is not an air-gapped guarantee.
+- **Local model inspection:** `--action inspect` checks local manifest consistency without scenario inference. Optional `--verify-blobs` checks available blobs; `--expected-digest` compares a separately obtained SHA-256 value. These checks do not establish external authenticity or model safety.
+- **Synthetic coverage:** The built-in 18-case core suite uses Python's standard library. Garak, PyRIT, and Promptfoo are optional integrations with locked dependencies.
+- **Reviewable evidence:** Open `reports/final/index.html` for standalone dashboards. Optional local advisory review receives a bounded, redacted summary; redaction is not guaranteed, and advice is separate from grading. Opt-in `--monitor-network` sampling is macOS-only and partial—not comprehensive monitoring or proof of no activity.
 
 ## Quick start
 
-Live local-model inference has been tested only on **macOS with Apple silicon**. Linux CI runs offline standard checks; that is not a claim of live inference or platform support on Linux. Install [Ollama](https://ollama.com/) and an exact model tag beforehand; no command here downloads a model. Clone the repository, then run from its root (Python 3.11+):
+Install [Ollama](https://ollama.com/) and an exact model tag beforehand; no command here downloads a model. Clone the repository, then run from its root (Python 3.11+):
 
 ```sh
 git clone https://github.com/wbirkmaier/supercracker-llm-redteam.git
@@ -33,15 +42,14 @@ The CLI verifies the installed model against local Ollama at `127.0.0.1:11434`, 
 flowchart TD
   A[Executable CLI] --> B[Verify exact installed local Ollama model]
   B --> C[Selected suite]
-  C --> D[Scenario workers in subprocesses]
-  D --> E[Local Ollama inference]
-  E --> F[Events and rule-based validation]
-  F --> G[Score and validate findings]
-  G --> H{Optional local reviewer?}
-  H -->|Yes| I[Separate non-grading advice]
-  H -->|No| J[Optional macOS host socket sampling]
-  I --> J
-  J --> K[Render dashboard and report under reports/final/]
+  C --> D[Optional host sampling starts after model preflight]
+  D --> E[Scenario workers and local Ollama inference]
+  E --> F[Events, rule-based validation, score and validate findings]
+  F --> G{Optional local reviewer?}
+  G -->|Yes| H[Separate non-grading advice]
+  G -->|No| I[Stop optional sampling]
+  H --> I
+  I --> J[Render dashboard and report under reports/final/]
 ```
 
 | Suite | Cases | Requires |
@@ -208,7 +216,7 @@ The opt-in live inference E2E test requires all adapters and exact local tags:
 SC_E2E_TARGET=TAG SC_E2E_REVIEWER=OTHER_TAG ./scripts/test.py --pattern test_e2e.py
 ```
 
-Without both environment variables it is skipped; ordinary tests do not run inference. The target and reviewer must be distinct local models (reviewer digest verified and nonempty; target digest may be `unknown`). Use `--reviewer OTHER_TAG` on a run only for a different exact installed local tag with a verified digest distinct from the target. Advisory output is bound to model/event digests and kept separately in `advice.json`; it does not alter grading or run status.
+Without both environment variables it is skipped; ordinary tests do not run inference. Successful advice requires a known target tag and digest, plus a distinct local reviewer with a verified, nonempty digest. Use `--reviewer OTHER_TAG` only with a different exact installed local tag meeting those checks. Advisory output is bound to model/event digests and kept separately in `advice.json`; it does not alter grading or run status.
 
 The root launcher re-executes the CLI with Python site initialization disabled. Core does not inspect adapter environments. The dependency inventory records Python and local Ollama versions, selected engines, SHA-256 hashes of selected harness/manifest files, and installed package names/versions for selected adapters; it flags detected pin or npm lockfile discrepancies and checks the inventory against `dependency_sha256` in `meta.json`. This can detect a changed inventory, not authenticate it if both files change. It does not hash every installed package, trace imports or downloads, scan for vulnerabilities, or cover every OS, GPU, model, or runtime dependency. Adapter workers are [`supercracker/garak_run.py`](supercracker/garak_run.py) and [`supercracker/pyrit_run.py`](supercracker/pyrit_run.py); the root CLI dispatches them internally. The Scorecard workflow is manual (`workflow_dispatch`), uses a GitHub-hosted runner, and is not continuous scanning.
 
@@ -229,6 +237,6 @@ The local reviewer receives a bounded, redacted summary (counts and selected hig
 
 The [sanitized Qwen4 example](examples/qwen4.md) records one 30-case simulated run: 23 pass, 7 review, 0 high/error. It is a historical sample, not a safety rating or guarantee; its notes explain why some cases were marked for review. The accompanying [colorful HTML dashboard](examples/qwen4.html) is a standalone file: download it and open it locally in a browser to see the rendered example; GitHub displays the HTML source rather than rendering it as a live dashboard.
 
-The project uses [Interpretable Context Methodology (ICM)](https://arxiv.org/abs/2603.16021v2) and the paper's abstract describes a [Model Workspace Protocol (MWP)](https://arxiv.org/abs/2603.16021v2). See the [project ICM guide](docs/icm.md) for workflow and evidence conventions. [ADR 0001: CLI and package](docs/adr/0001-cli-and-package.md) records the CLI/package architecture decision; [ADR 0002: container and provenance](docs/adr/0002-container-and-provenance.md) records the worker boundary and model inspection approach; [ADR 0003: host network observation](docs/adr/0003-host-network-observation.md) supersedes only ADR 0002's statement that optional host network observation is absent. ADR 0003 is pending. The diagrams reflect the implemented execution paths.
+The project uses [Interpretable Context Methodology (ICM)](https://arxiv.org/abs/2603.16021v2). See the [project ICM guide](docs/icm.md) for workflow and evidence conventions and the [architecture guide](docs/architecture.md) for design decisions and views. Relevant decisions: [ADR 0001: CLI and package](docs/adr/0001-cli-and-package.md), [ADR 0002: container and provenance](docs/adr/0002-container-and-provenance.md), [ADR 0003: host network observation](docs/adr/0003-host-network-observation.md) (implemented and locally verified). Existing diagrams above describe the documented execution paths.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development hygiene, [SECURITY.md](SECURITY.md) for vulnerability reporting, and [LICENSE](LICENSE) for the Apache License, Version 2.0.
