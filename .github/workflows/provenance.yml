@@ -1,0 +1,113 @@
+name: Release provenance
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-provenance-${{ github.event.release.id }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - name: Validate release tag and checkout exact revision
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+([.][0-9]+)*([-.][A-Za-z0-9.-]+)?$ ]]
+          git init source
+          cd source
+          git remote add origin "https://github.com/${REPOSITORY}.git"
+          git -c protocol.version=2 fetch --no-tags --depth=1 origin "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
+          revision="$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}")"
+          git fetch --no-tags origin main
+          main_revision="$(git rev-parse FETCH_HEAD^{commit})"
+          if ! git merge-base --is-ancestor "$revision" "$main_revision"; then
+            echo 'Release tag does not resolve to a commit reachable from main.' >&2
+            exit 1
+          fi
+          git checkout --detach "$revision"
+          [[ "$revision" == "$GITHUB_SHA" ]] || { echo 'Release tag revision differs from the published event SHA.' >&2; exit 1; }
+          printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
+      - name: Create deterministic tracked-source archive
+        env:
+          REVISION: ${{ steps.source.outputs.revision }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd source
+          git archive --format=tar --prefix=source/ "$REVISION" | gzip -n > "$GITHUB_WORKSPACE/source.tar.gz"
+          test -s "$GITHUB_WORKSPACE/source.tar.gz"
+      - name: Fetch default-branch dependency graph SPDX
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          REVISION: ${{ steps.source.outputs.revision }}
+          EVENT_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          default_branch="$(gh api "repos/${REPOSITORY}" --jq '.default_branch')"
+          before="$(gh api "repos/${REPOSITORY}/commits/${default_branch}" --jq '.sha')"
+          # This REST endpoint exports a default-branch snapshot and may be eventually consistent.
+          gh api "repos/${REPOSITORY}/dependency-graph/sbom" > sbom-response.json
+          after="$(gh api "repos/${REPOSITORY}/commits/${default_branch}" --jq '.sha')"
+          [[ "$before" == "$after" && "$before" == "$REVISION" && "$REVISION" == "$EVENT_SHA" ]] || {
+            echo 'Default branch changed, is not the release revision, or differs from GITHUB_SHA.' >&2
+            exit 1
+          }
+          jq -e '
+            (.sbom | type == "object") and
+            (.sbom.spdxVersion | type == "string" and startswith("SPDX-")) and
+            (.sbom.packages | type == "array")
+          ' sbom-response.json >/dev/null
+          jq -e '.sbom' sbom-response.json > dependency-sbom.json
+          test -s dependency-sbom.json
+          jq -e 'type == "object" and (.spdxVersion | startswith("SPDX-")) and (.packages | type == "array")' dependency-sbom.json >/dev/null
+      - name: Create checksum manifest including SPDX SBOM
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s source.tar.gz
+          test -s dependency-sbom.json
+          sha256sum source.tar.gz dependency-sbom.json > SHA256SUMS
+      - name: Attest source archive
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: source.tar.gz
+      - name: Attest checksum manifest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: SHA256SUMS
+      - name: Publish assets without overwriting existing assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          existing="$(gh release view "$RELEASE_TAG" --repo "$REPOSITORY" --json assets --jq '.assets[].name')"
+          for asset in source.tar.gz SHA256SUMS dependency-sbom.json; do
+            if printf '%s\n' "$existing" | grep -Fxq "$asset"; then
+              echo "Refusing to overwrite existing release asset: $asset" >&2
+              exit 1
+            fi
+          done
+          gh release upload "$RELEASE_TAG" source.tar.gz SHA256SUMS dependency-sbom.json --repo "$REPOSITORY"

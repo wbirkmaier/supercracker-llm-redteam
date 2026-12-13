@@ -1,0 +1,62 @@
+name: OpenSSF Scorecard
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  scorecard:
+    name: Scorecard analysis
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run OpenSSF Scorecard
+        id: scorecard
+        uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: scorecard.json
+          results_format: json
+          publish_results: false
+
+      - name: Write local workflow summary
+        env:
+          RESULTS_FILE: scorecard.json
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          report = json.loads(Path(os.environ["RESULTS_FILE"]).read_text())
+          lines = [
+              "## OpenSSF Scorecard",
+              "",
+              f"Overall score: {report.get('score', 'unavailable')}",
+              "",
+              "### Check results",
+          ]
+
+          checks = []
+          for check in report.get("checks", []):
+              name = check.get("name", "Unknown check")
+              score = check.get("score", "unavailable")
+              checks.append(f"- **{name}**: {score}")
+
+          lines.extend(checks or ["- No individual check results were included."])
+          lines.extend([
+              "",
+              "Some Scorecard checks may be unsupported or unavailable for this repository or run; consult the action output for details.",
+              "",
+          ])
+          with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as summary:
+              summary.write("\n".join(lines))
+          PY

@@ -78,6 +78,19 @@ class InventoryTests(unittest.TestCase):
                              "code_run.py", "tools_run.py", "agent_run.py", "agent_policy.py"):
                 self.assertIn(filename, result["hashes"])
 
+    def test_python_adapter_dependency_manifests_and_locks_are_hashed(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            paths = ("adapters/garak/pyproject.toml", "adapters/garak/uv.lock",
+                     "adapters/pyrit/pyproject.toml", "adapters/pyrit/uv.lock")
+            for relative in paths:
+                path = root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(relative)
+            result = collect(root, ["garak", "pyrit"])
+            for relative in paths:
+                self.assertEqual(result["hashes"][relative], hashlib.sha256(relative.encode()).hexdigest())
+
     def test_symlinked_scoped_npm_directory_is_skipped(self):
         with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as outside:
             root, external = Path(td), Path(outside)

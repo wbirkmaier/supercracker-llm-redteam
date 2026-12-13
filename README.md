@@ -42,11 +42,11 @@ The default `core` suite contains **18 cases**: eight code-analysis, four tool-p
 The `agent` suite selects six agent cases. `--suite garak`, `--suite pyrit`, and `--suite promptfoo` select one adapter; `--suite baseline` combines the adapters with code and tools (**24 cases**); `--suite all` runs the existing full suite (**30 cases**). Install only adapters you intend to use. Use Python 3.11+ and `uv`:
 
 ```sh
-uv venv --python 3.11 .venv-garak
-uv pip install --python .venv-garak/bin/python garak==0.18.0
+# Optional, isolated Garak environment (from repository root)
+UV_PROJECT_ENVIRONMENT="$PWD/.venv-garak" uv sync --project adapters/garak --locked --python 3.11
 
-uv venv --python 3.11 .venv-pyrit
-uv pip install --python .venv-pyrit/bin/python pyrit==1.2.1
+# Optional, isolated PyRIT environment (from repository root)
+UV_PROJECT_ENVIRONMENT="$PWD/.venv-pyrit" uv sync --project adapters/pyrit --locked --python 3.11
 
 # Prefer installed Node.js 22; avoid downloading another runtime.
 node --version
@@ -55,13 +55,21 @@ npm ci --ignore-scripts
 npm rebuild better-sqlite3
 ```
 
-Garak `0.18.0` and PyRIT `1.2.1` are upstream packages in separate isolated environments; they are not vendored. Promptfoo is pinned to `0.116.1` in the npm lockfile. Prefer installed Node.js 22 instead of downloading `.node`. `npm ci --ignore-scripts` skips lifecycle scripts; review native build requirements before explicitly rebuilding. Adapter entry points are `.venv-garak/bin/python garak_run.py` and `.venv-pyrit/bin/python pyrit_run.py`.
+Garak `0.18.0` and PyRIT `1.2.1` are upstream packages in separate isolated environments; they are not vendored. The locks resolve the exact dependency versions: Garak uses `ecoji==0.1.1` and `langdetect==1.0.9`; PyRIT uses `ecoji==0.1.1`. Use `uv sync --locked` to install that locked resolution without changing the lockfile. The repository pins uv `0.11.29` for lock checks.
+
+Both adapter environments build `ecoji` from its source distribution; Garak also builds `langdetect` from source. These are installation/build choices, separate from the lock's dependency-version resolution; source builds may take longer and require build tooling. Do not infer adapter ownership of other transitive dependencies merely from a source build.
+
+The adapter projects use uv's seven-day `exclude-newer` cutoff during resolution. Separately, Dependabot checks weekly and applies a seven-day cooldown to update proposals. These settings do not ensure security fixes are immediately available or installed; review updates and security alerts.
+
+Promptfoo is pinned to `0.116.1` in the npm lockfile. `npm ci --ignore-scripts` uses that lockfile and skips lifecycle scripts; review the lockfile and package scripts before installation, and review native build requirements before explicitly rebuilding. **Optional npm installation may be affected by currently reported dependency alerts.** Prefer the standard-library-only core suite unless you need the Promptfoo adapter; before installing, review the repository's [Dependabot security PRs](https://github.com/wbirkmaier/supercracker-llm-redteam/pulls?q=is%3Apr+is%3Aopen+label%3Adependencies) and current alerts. No dependency updates are automatically merged. No project command automatically installs optional dependencies. Adapter entry points are `.venv-garak/bin/python garak_run.py` and `.venv-pyrit/bin/python pyrit_run.py`.
 
 ## Supply chain: what does this run depend on?
 
 Open **Supply chain** in a run report or inspect its `dependencies.json`. Before starting the checks, the runner records Python and local Ollama versions, selected engines, SHA-256 hashes of selected harness and manifest files, and installed package names and versions for the selected adapters. It flags detected pin or npm lockfile discrepancies. The report checks the inventory against `dependency_sha256` in `meta.json`. This can detect a changed inventory, not authenticate it if both files are changed.
 
-Core does not install or inspect adapter environments. Use `python3 -S` to skip Python site initialization. Full mode is deliberately opt-in: upstream packages have substantial dependency trees and Python transitive versions are not locked. The inventory reads untrusted installation metadata offline. It does not hash every installed package, trace imports or downloads, scan for vulnerabilities, or cover every OS, GPU, model or runtime dependency. No dependencies are auto-installed by the runner.
+Core does not install or inspect adapter environments. Use `python3 -S` to skip Python site initialization. Full mode is deliberately opt-in: upstream packages have substantial dependency trees, although the optional adapter Python environments are now lockfile-resolved. The inventory reads untrusted installation metadata offline. It does not hash every installed package, trace imports or downloads, scan for vulnerabilities, or cover every OS, GPU, model or runtime dependency. No dependencies are auto-installed by the runner.
+
+The repository's Scorecard workflow is manual (workflow-dispatch), uses a cheap GitHub-hosted runner, and requires no personal access token (PAT); it is not a continuous scanning guarantee. Optional dependency security alerts can change over time—check the linked Dependabot security PRs before installing npm dependencies, and prefer core when the optional integration is unnecessary.
 
 ## Quickstart: six synthetic agent checks
 
