@@ -10,7 +10,8 @@ ENGINES = ("garak", "pyrit", "promptfoo", "code", "tools", "agent")
 EXPECTED = {"garak": "0.18.0", "pyrit": "1.2.1"}
 CORE_HASHES = ("common.py", "run.py", "inventory.py", "dashboard.py", "advisory.py")
 ADAPTER_HASHES = {
-    "garak": ("garak_run.py",), "pyrit": ("pyrit_run.py",),
+    "garak": ("garak_run.py", "adapters/garak/pyproject.toml", "adapters/garak/uv.lock"),
+    "pyrit": ("pyrit_run.py", "adapters/pyrit/pyproject.toml", "adapters/pyrit/uv.lock"),
     "promptfoo": ("promptfoo_run.py", "package.json", "package-lock.json", ".node/package-lock.json"),
     "code": ("code_run.py",), "tools": ("tools_run.py",),
     "agent": ("agent_run.py", "agent_policy.py"),
