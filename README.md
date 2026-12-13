@@ -1,5 +1,17 @@
 # SuperCracker LLM RedTeam
 
+# SuperCracker LLM RedTeam
+
+**A defensive, local-first evaluation harness for testing Ollama models and tool-using agents on Apple Silicon—without letting untrusted models touch your filesystem, network, or real tools.**
+
+> **TL;DR**
+> * **What it is:** An orchestrator and sandbox runner that evaluates synthetic code, tool-policy, and agent scenarios against an exact, pre-installed local Ollama model (`127.0.0.1:11434`).
+> * **How it works:** Agent tool calls are simulated (never executed). With `--isolation container`, scenario workers run inside a `--network none`, read-only Docker container that talks to native macOS Ollama strictly over `stdin`/`stdout` pipes—keeping Apple Metal GPU acceleration intact while isolating the worker.
+> * **What’s included:** A zero-dependency Python 3.11+ standard-library core (`18` core + `6` agent smoke tests), local Ollama manifest/SHA-256 blob verification, standalone HTML reporting (`reports/final/index.html`), and thin optional adapters for **Garak**, **PyRIT**, and **Promptfoo**.
+> * **When to use it:** Best for macOS Apple Silicon developers evaluating local weights or agentic boundaries safely on a workstation. If you need large-scale multi-turn attack campaigns or Linux CI/CD compliance gates, run **Promptfoo**, **Garak**, or **PyRIT** directly (or via SuperCracker's optional adapters).
+> * **Scope & limits:** Built-in suites are rule-based synthetic smoke tests, not safety certifications or comprehensive monitoring. Live inference is currently tested only on **macOS with Apple Silicon**.
+
+
 Evaluate synthetic LLM and agent-security scenarios against an exact, installed local Ollama model. Results describe only the selected cases and model configuration—not real-world prevalence, a security certification, or proof of safety.
 
 **Architecture:** [Architecture guide](docs/architecture.md) · [ICM workflow](docs/icm.md) · [Contributing and acceptance](CONTRIBUTING.md)
