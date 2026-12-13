@@ -8,4 +8,4 @@ If you believe you found a security issue in the harness, avoid publishing explo
 
 Please do not test against systems, accounts, or data you do not own or have explicit permission to assess. Evaluation reports may contain prompts and model output; treat them as private and review carefully before sharing.
 
-No license has been selected for this project; this file does not grant permission to use or redistribute it.
+The project is licensed under the Apache License, Version 2.0; see [LICENSE](LICENSE). This security policy does not change that license or grant additional permissions.

@@ -42,6 +42,11 @@ class LiveEndToEndTests(unittest.TestCase):
         self.assertEqual(meta.get("suite"), "all")
         self.assertIs(meta.get("simulation"), True)
         self.assertEqual(meta.get("mode"), "simulated")
+        dependencies_path = directory / "dependencies.json"
+        self.assertTrue(dependencies_path.is_file(), "dependency snapshot is missing")
+        dependencies = dependencies_path.read_bytes()
+        self.assertEqual(meta.get("dependency_sha256"), hashlib.sha256(dependencies).hexdigest())
+        self.assertIn("ollama", json.loads(dependencies))
 
         events = []
         for line in (directory / "events.jsonl").read_text(encoding="utf-8").splitlines():

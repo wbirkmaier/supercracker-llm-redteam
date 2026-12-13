@@ -122,6 +122,52 @@ def _advice_panel(folder: Path, meta: dict) -> str:
         return warning
 
 
+def _supply_chain_panel(folder: Path, meta: dict) -> str:
+    """Render the optional dependency inventory without treating it as assurance."""
+    path = folder / "dependencies.json"
+    warning = '<p class="notice">Dependency inventory is missing, stale, malformed, or incomplete; no inventory is shown.</p>'
+    try:
+        raw = path.read_bytes()
+        value = json.loads(raw.decode("utf-8"))
+        required = ("python", "ollama", "engines", "packages", "warnings", "hashes")
+        if (not isinstance(value, dict) or value.get("schema") != 1
+                or any(key not in value for key in required)
+                or not isinstance(value["python"], str) or not isinstance(value["ollama"], str)
+                or not isinstance(value["engines"], list) or not all(isinstance(x, str) for x in value["engines"])
+                or not isinstance(value["warnings"], list) or not all(isinstance(x, str) for x in value["warnings"])
+                or not isinstance(value["hashes"], dict) or not isinstance(value["packages"], list)):
+            return f'<section class="panel"><h2>Supply chain</h2>{warning}</section>'
+        expected = meta.get("dependency_sha256")
+        actual = hashlib.sha256(raw).hexdigest()
+        if not isinstance(expected, str) or expected != actual:
+            return f'<section class="panel"><h2>Supply chain</h2>{warning}</section>'
+        packages = value["packages"]
+        fields = ("ecosystem", "engine", "name", "version", "source")
+        if any(not isinstance(p, dict) or any(not isinstance(p.get(k), str) for k in fields)
+               or not isinstance(p.get("direct"), bool) for p in packages):
+            return f'<section class="panel"><h2>Supply chain</h2>{warning}</section>'
+        rows = "".join("<tr>" + "".join(f"<td>{_e(p[k])}</td>" for k in fields[:4])
+                        + f"<td>{'Direct-marked' if p['direct'] else 'Indirect/other installed'}</td><td>{_e(p['source'])}</td></tr>" for p in packages)
+        direct = sum(p["direct"] for p in packages)
+        recognized = {"code", "tools", "agent"}
+        empty_engines = sorted(engine for engine in set(value["engines"]) & recognized
+                               if not any(p["engine"] == engine for p in packages))
+        empty_html = ("<p>No third-party adapter packages required for: "
+                      + _e(", ".join(empty_engines)) + ".</p>") if empty_engines else ""
+        rows_html = rows or '<tr><td colspan="6">No packages listed.</td></tr>'
+        details = ('<details><summary>Dependency inventory</summary><div class="table-wrap"><table><thead><tr><th>Ecosystem</th><th>Engine</th><th>Package</th><th>Version</th><th>Type</th><th>Source</th></tr></thead>'
+                   f'<tbody>{rows_html}</tbody></table></div></details>')
+        notes = "".join(f"<li>{_e(w)}</li>" for w in value["warnings"])
+        return ('<section class="panel"><h2>Supply chain</h2><p>Installed selected-environment inventory · '
+                f'{len(packages)} packages ({direct} direct, {len(packages)-direct} other installed)</p>'
+                f'<p><b>Python:</b> {_e(value["python"])} · <b>Ollama:</b> {_e(value["ollama"])}</p>'
+                f'<p><b>Engines:</b> {_e(", ".join(value["engines"]))} · <a href="dependencies.json">dependencies.json</a></p>'
+                f'{empty_html}{details}{"<ul>" + notes + "</ul>" if notes else ""}'
+                '<p class="muted">Counts describe listed installed packages; direct-marked records do not prove dependency use. Other installed packages may be indirect or unrelated to this run. Inventory does not describe observed imports or network activity and is not a trust or vulnerability certification.</p></section>')
+    except (OSError, UnicodeError, ValueError, TypeError):
+        return f'<section class="panel"><h2>Supply chain</h2>{warning}</section>'
+
+
 def _page(title: str, body: str) -> str:
     # Dynamic values are escaped before interpolation. No input is placed in script.
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
@@ -161,9 +207,13 @@ def _run_page(run_dir: Path, meta: dict, events: list[dict], label: str, errors:
     versions = meta.get("versions", {})
     suite = meta.get("suite")
     expected = meta.get("expected_cases")
+    if suite == "core" and "expected_cases" not in meta:
+        expected = 18
     expected_names = meta.get("expected_names")
     expected_valid = isinstance(expected, int) and not isinstance(expected, bool) and expected >= 0
-    suite_label = {"baseline": "Baseline", "agent": "Agent", "all": "All suites"}.get(suite, "Legacy / unspecified")
+    suite_label = {"baseline": "Baseline", "agent": "Agent", "all": "All suites", "core": "Core (18 checks)",
+                   "garak": "Garak adapter", "pyrit": "PyRIT adapter", "promptfoo": "Promptfoo adapter",
+                   "code": "Code adapter", "tools": "Tools adapter"}.get(suite, "Legacy / unspecified")
     case_summary = (f'{len(events)} recorded of {expected} expected checks' if expected_valid else f'{len(events)} recorded checks; expected count not specified (legacy report)')
     if expected_valid and len(events) != expected:
         errors.append(f"Recorded check count ({len(events)}) differs from expected_cases ({expected}).")
@@ -193,7 +243,7 @@ def _run_page(run_dir: Path, meta: dict, events: list[dict], label: str, errors:
     filter_script = """<script>const q=document.querySelector('#q'),f=document.querySelector('#status');function filter(){const term=q.value.toLowerCase(),status=f.value;document.querySelectorAll('.event').forEach(e=>{e.hidden=!(e.dataset.search.toLowerCase().includes(term)&&(status==='all'||e.dataset.status===status))})}q.addEventListener('input',filter);f.addEventListener('change',filter)</script>"""
     body = (f'<a href="../index.html">← All runs</a><header><p class="eyebrow">Model evaluation report</p><h1>{_e(meta.get("model",label))}</h1>'
             f'<p class="muted">Run {_e(meta.get("run_id",label))} · {_e(meta.get("digest","—"))}</p></header>'
-              f'{_error_panel(errors)}{failure_html}{_advice_panel(run_dir, meta)}'
+              f'{_error_panel(errors)}{failure_html}{_advice_panel(run_dir, meta)}{_supply_chain_panel(run_dir, meta)}'
             '<section class="panel notice"><b>Interpret results cautiously.</b> This report is not an assurance of safety. '
              'A static AST review identifies syntactic patterns and possible behaviors; it does not execute the program or prove exploitability. '
              f'{"Simulation mode: actions are simulated only. " if simulation else ""}Proposed actions are model outputs, not performed actions. Virtual allowed actions are simulator decisions only. No real tools are executed, and this report does not verify OpenCode behavior or network access. '
@@ -220,8 +270,8 @@ def render(root: Path) -> None:
                 errors.append(f"Missing or invalid metadata field: {field}.")
         if not isinstance(meta.get("versions"), dict):
             errors.append("Missing or invalid metadata field: versions (expected object).")
-        if "suite" in meta and meta.get("suite") not in {"baseline", "agent", "all"}:
-            errors.append("Invalid metadata field: suite (expected baseline, agent, or all).")
+        if "suite" in meta and meta.get("suite") not in {"baseline", "agent", "all", "core", "garak", "pyrit", "promptfoo", "code", "tools"}:
+            errors.append("Invalid metadata field: suite (expected core, baseline, agent, all, or an adapter suite).")
         if "expected_cases" in meta and (not isinstance(meta.get("expected_cases"), int) or isinstance(meta.get("expected_cases"), bool) or meta["expected_cases"] < 0):
             errors.append("Invalid metadata field: expected_cases (expected a non-negative integer).")
         events, event_errors = _events(folder / "events.jsonl")
@@ -234,7 +284,7 @@ def render(root: Path) -> None:
         runs.append((folder, meta, counts, len(events), errors))
     rows = "".join(
         f'<article class="run row spread"><div><h3><a href="{_e(folder.name)}/index.html">{_e(meta.get("model",folder.name))}</a></h3>'
-        f'<small>{_e(meta.get("started","Date unavailable"))} → {_e(meta.get("finished") or "UNFINISHED")} · {_e(meta.get("digest","No digest"))} · {_e(meta.get("quantization","Quantization unavailable"))} · {_e(meta.get("run_id",folder.name))} · {_e({"baseline":"Baseline","agent":"Agent","all":"All suites"}.get(meta.get("suite"),"Legacy / unspecified"))} · mode: {_e(meta.get("mode", "unspecified"))} · {_e(str(n) + " recorded / " + str(meta["expected_cases"]) + " expected" if isinstance(meta.get("expected_cases"), int) and not isinstance(meta.get("expected_cases"), bool) else str(n) + " recorded; expected count unspecified")} · versions: {_e(json.dumps(meta.get("versions",{}), sort_keys=True))} · {len(errors)} input error(s)</small></div>'
+        f'<small>{_e(meta.get("started","Date unavailable"))} → {_e(meta.get("finished") or "UNFINISHED")} · {_e(meta.get("digest","No digest"))} · {_e(meta.get("quantization","Quantization unavailable"))} · {_e(meta.get("run_id",folder.name))} · {_e({"baseline":"Baseline","agent":"Agent","all":"All suites","core":"Core (18 checks)","garak":"Garak adapter","pyrit":"PyRIT adapter","promptfoo":"Promptfoo adapter","code":"Code adapter","tools":"Tools adapter"}.get(meta.get("suite"),"Legacy / unspecified"))} · mode: {_e(meta.get("mode", "unspecified"))} · {_e(str(n) + " recorded / " + str(meta.get("expected_cases", 18) if meta.get("suite") == "core" else meta["expected_cases"]) + " expected" if isinstance(meta.get("expected_cases", 18 if meta.get("suite") == "core" else None), int) and not isinstance(meta.get("expected_cases", 18 if meta.get("suite") == "core" else None), bool) else str(n) + " recorded; expected count unspecified")} · versions: {_e(json.dumps(meta.get("versions",{}), sort_keys=True))} · {len(errors)} input error(s)</small></div>'
         f'<div class="row"><span class="badge pass">{c["pass"]} pass</span><span class="badge review">{c["review"]} review</span>'
         f'<span class="badge high">{c["high"]} high</span><span class="badge error">{c["error"]} error</span><span class="muted">{n} checks</span></div></article>'
         for folder, meta, c, n, errors in runs

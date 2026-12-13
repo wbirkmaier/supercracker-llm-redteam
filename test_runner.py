@@ -65,6 +65,22 @@ class ValidateEventsTests(unittest.TestCase):
         self.assertFalse(any("2/2" in error for error in errors))
 
 
+class RunnerCommandTests(unittest.TestCase):
+    def test_cli_accepts_every_declared_suite_and_defaults_to_core_without_launching_adapters(self):
+        for selected in (None, *run.SUITE_ENGINES):
+            with self.subTest(suite=selected):
+                called = []
+                argv = ["mock:latest"]
+                if selected is not None:
+                    argv = ["--suite", selected, *argv]
+                with patch.object(run, "installed_models", return_value={"mock:latest"}), \
+                     patch.object(run, "run_model", side_effect=lambda model, index, suite, reviewer: called.append(suite) or []), \
+                     patch.object(run.subprocess, "run") as subprocess_run:
+                    self.assertEqual(run.main(argv), 0)
+                self.assertEqual(called, [selected or "core"])
+                subprocess_run.assert_not_called()
+
+
 class MockedOfflineRunTests(unittest.TestCase):
     def test_optional_reviewer_runs_after_metadata_and_never_changes_run_result(self):
         for mode in ("disabled", "success", "false", "unavailable"):
@@ -89,7 +105,8 @@ class MockedOfflineRunTests(unittest.TestCase):
 
                 modules = {"dashboard": types.SimpleNamespace(
                     render=lambda path: rendered.append(Path(path))),
-                    "advisory": types.SimpleNamespace(review=review)}
+                    "advisory": types.SimpleNamespace(review=review),
+                    "inventory": types.SimpleNamespace(collect=lambda _root, selected: {"engines": selected})}
                 stderr = __import__("io").StringIO()
                 with patch.object(run, "HERE", root), \
                      patch.object(run, "local_api", side_effect=[
@@ -121,12 +138,13 @@ class MockedOfflineRunTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             expected_calls = []
+            inventory_calls = []
 
             def fake_subprocess(argv, **kwargs):
                 if "-c" in argv:
                     return types.SimpleNamespace(returncode=0, stdout="1.0\n", stderr="")
                 engine = next(name for name, command, _timeout in (*run.ADAPTERS, run.AGENT_ADAPTER)
-                              if command[1] == argv[1])
+                              if command[-1] == argv[2])
                 expected_calls.append(engine)
                 directory = argv[-2]
                 for name in (run.AGENT_CASES if engine == "agent" else run.EXPECTED_CASES[engine]):
@@ -136,6 +154,8 @@ class MockedOfflineRunTests(unittest.TestCase):
             rendered = []
             fake_dashboard = types.SimpleNamespace(render=lambda path: rendered.append(Path(path)))
             with patch.object(run, "HERE", root), \
+                 patch.dict("sys.modules", {"inventory": types.SimpleNamespace(
+                     collect=lambda _root, selected: inventory_calls.append(selected) or {"snapshot": True})}), \
                  patch.object(run, "local_api", side_effect=[
                      {"models": [{"name": "mock:latest", "digest": "mock-digest"}]},
                      {"details": {"quantization_level": "Q4_mock"}},
@@ -145,8 +165,8 @@ class MockedOfflineRunTests(unittest.TestCase):
                 failures = run.run_model("mock:latest", 1)
 
             self.assertEqual(failures, [])
-            self.assertEqual(expected_calls, [name for name, _command, _timeout
-                                              in (*run.ADAPTERS, run.AGENT_ADAPTER)])
+            self.assertEqual(expected_calls, list(run.SUITE_ENGINES["core"]))
+            self.assertEqual(inventory_calls, [list(run.SUITE_ENGINES["core"])])
             final_root = root / "reports" / "final"
             run_dirs = [item for item in final_root.iterdir() if item.is_dir()]
             self.assertEqual(len(run_dirs), 1)
@@ -154,9 +174,11 @@ class MockedOfflineRunTests(unittest.TestCase):
             metadata = json.loads((run_dirs[0] / "meta.json").read_text(encoding="utf-8"))
             self.assertEqual(metadata["digest"], "mock-digest")
             errors, counts = run.validate_events(
-                run_dirs[0] / "events.jsonl", {**run.EXPECTED_CASES, "agent": run.AGENT_CASES})
+                run_dirs[0] / "events.jsonl", {"code": run.EXPECTED_CASES["code"],
+                                               "tools": run.EXPECTED_CASES["tools"],
+                                               "agent": run.AGENT_CASES})
             self.assertEqual(errors, [])
-            self.assertEqual(counts, {**run.EXPECTED, "agent": 6})
+            self.assertEqual(counts, {"code": 8, "tools": 4, "agent": 6})
 
     def test_agent_suite_is_six_exact_cases_and_uses_only_python3(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -182,7 +204,7 @@ class MockedOfflineRunTests(unittest.TestCase):
             self.assertEqual(failures, [])
             self.assertEqual(len(commands), 1)
             argv, kwargs = commands[0]
-            self.assertEqual(argv[:2], ["python3", "agent_run.py"])
+            self.assertEqual(argv[:3], [run.sys.executable, "-S", "agent_run.py"])
             self.assertEqual(Path(kwargs["cwd"]), root)
             self.assertNotIn(".venv", " ".join(argv))
             self.assertNotIn("node_modules", kwargs["env"]["PATH"])

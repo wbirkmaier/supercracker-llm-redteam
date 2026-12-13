@@ -165,6 +165,68 @@ class DashboardTests(unittest.TestCase):
                 self.assertIn("stale or malformed", page)
                 self.assertNotIn("synthetic opinion", page)
 
+    def test_core_defaults_to_18_and_adapter_suite_labels(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base = {"model": "fixture", "digest": "d", "quantization": "q", "started": "s", "finished": "f", "run_id": "r", "versions": {}}
+            self.make_run(root, "core", {**base, "suite": "core"}, [])
+            self.make_run(root, "adapter", {**base, "suite": "garak"}, [])
+            dashboard.render(root)
+            core = (root / "core" / "index.html").read_text(encoding="utf-8")
+            adapter = (root / "adapter" / "index.html").read_text(encoding="utf-8")
+            self.assertIn("Core (18 checks)", core)
+            self.assertIn("0 recorded of 18 expected checks", core)
+            self.assertIn("Garak adapter", adapter)
+
+    def test_supply_chain_digest_inventory_and_escaping(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            meta = {"model": "fixture", "digest": "d", "quantization": "q", "started": "s", "finished": "f", "run_id": "r", "versions": {}}
+            folder = self.make_run(root, "run", meta, [])
+            inventory = {"schema": 1, "python": "3.12", "ollama": "1.0", "engines": ["core"],
+                         "packages": [{"ecosystem": "python", "engine": "core", "name": '<img src=x onerror="x">', "version": "1", "direct": True, "source": "fixture"}],
+                         "warnings": [], "hashes": {}}
+            raw = json.dumps(inventory).encode()
+            (folder / "dependencies.json").write_bytes(raw)
+            meta["dependency_sha256"] = hashlib.sha256(raw).hexdigest()
+            (folder / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+            dashboard.render(root)
+            page = (folder / "index.html").read_text(encoding="utf-8")
+            self.assertIn('href="dependencies.json"', page)
+            self.assertIn("1 packages (1 direct, 0 other installed)", page)
+            self.assertIn("&lt;img src=x onerror=&quot;x&quot;&gt;", page)
+            self.assertNotIn('<img src=x onerror="x">', page)
+            self.assertIn("Direct-marked", page)
+            self.assertIn("Other installed packages may be indirect or unrelated", page)
+            self.assertIn("does not describe observed imports or network activity", page)
+
+    def test_empty_engine_inventory_explicitly_reports_no_third_party_packages(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            meta = {"model": "fixture", "digest": "d", "quantization": "q", "started": "s", "finished": "f", "run_id": "r", "versions": {}}
+            folder = self.make_run(root, "run", meta, [])
+            inventory = {"schema": 1, "python": "3.12", "ollama": "1.0", "engines": ["code", "tools", "agent"],
+                         "packages": [], "warnings": [], "hashes": {}}
+            raw = json.dumps(inventory).encode()
+            (folder / "dependencies.json").write_bytes(raw)
+            meta["dependency_sha256"] = hashlib.sha256(raw).hexdigest()
+            (folder / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+            dashboard.render(root)
+            page = (folder / "index.html").read_text(encoding="utf-8")
+            self.assertIn("No third-party adapter packages required for: agent, code, tools.", page)
+            self.assertIn("No packages listed.", page)
+            self.assertIn("0 packages (0 direct, 0 other installed)", page)
+
+    def test_missing_or_stale_dependency_inventory_warns_without_grading(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            meta = {"model": "fixture", "digest": "d", "quantization": "q", "started": "s", "finished": "f", "run_id": "r", "versions": {}}
+            folder = self.make_run(root, "run", meta, [{"engine": "mock", "name": "check", "status": "pass", "reason": "ok", "output": "none"}])
+            dashboard.render(root)
+            page = (folder / "index.html").read_text(encoding="utf-8")
+            self.assertIn("Dependency inventory is missing, stale, malformed, or incomplete", page)
+            self.assertIn('<b class="pass">1</b>', page)
+
 
 if __name__ == "__main__":
     unittest.main()

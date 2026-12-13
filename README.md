@@ -26,19 +26,20 @@ flowchart LR
 - Findings are rule-based classifications of model output and may miss behavior or flag benign output. Treat transcripts, logs, and reports as private and untrusted. Do not use secrets, personal data, or real operational data.
 - Optional local reviewer output is advice, not scoring. Any manual external review is a separate, user-initiated disclosure; SuperCracker does not integrate with Claude, OpenAI, or ChatGPT.
 
-## Prerequisites and installation
+## Minimal core and prerequisites
 
 ```sh
 git clone https://github.com/wbirkmaier/supercracker-llm-redteam.git
 cd supercracker-llm-redteam
 ollama list
+python3 -S run.py MODEL
 ```
 
-For the six virtual agent checks, skip the adapter setup and go to [Quickstart](#quickstart-six-synthetic-agent-checks). You only need Python 3.11+ and a running local Ollama instance with a tool-capable model.
+The default `core` suite contains **18 cases**: eight code-analysis, four tool-policy, and six virtual-agent checks. It requires only Python's standard library and a running local Ollama with the exact target model already installed. `python3 -S run.py MODEL` suppresses site initialization; `python3 run.py MODEL` is equivalent. Core needs no Node/npm, third-party Python packages, adapter setup, or model download. Use an exact model tag from `ollama list`.
 
-Use Python 3.11, `uv`, npm, and a local Ollama installation. The commands below install the repository's Node.js 22.24.0 runtime under `.node` (gitignored) and add its binary directory to `PATH`. Install Ollama and pull a model yourself using the official [Ollama download](https://ollama.com/download) and [model library](https://ollama.com/library). Check exact local tags with `ollama list`.
+## Optional adapter suites
 
-From the repository root, install adapters into isolated environments. Native Node package builds may require platform compiler/build tools; install them if npm reports a native build error.
+The `agent` suite selects six agent cases. `--suite garak`, `--suite pyrit`, and `--suite promptfoo` select one adapter; `--suite baseline` combines the adapters with code and tools (**24 cases**); `--suite all` runs the existing full suite (**30 cases**). Install only adapters you intend to use. Use Python 3.11+ and `uv`:
 
 ```sh
 uv venv --python 3.11 .venv-garak
@@ -47,27 +48,36 @@ uv pip install --python .venv-garak/bin/python garak==0.18.0
 uv venv --python 3.11 .venv-pyrit
 uv pip install --python .venv-pyrit/bin/python pyrit==1.2.1
 
-# Install Node.js 22.24.0 locally, then use it for npm installs/builds.
-npm install --prefix .node node@22.24.0
-export PATH="$PWD/.node/node_modules/node/bin:$PATH"
-npm ci --ignore-scripts && npm rebuild better-sqlite3
+# Prefer installed Node.js 22; avoid downloading another runtime.
+node --version
+npm ci --ignore-scripts
+# Only if needed, after reviewing native package build scripts:
+npm rebuild better-sqlite3
 ```
 
-Garak `0.18.0` and PyRIT `1.2.1` are upstream packages installed into separate isolated environments; they are not vendored. The project pins Promptfoo to `0.116.1` in `package-lock.json`. The local Node install is generated on demand under the gitignored `.node` directory, so it has no committed lockfile. Adapter entry points are `.venv-garak/bin/python garak_run.py` and `.venv-pyrit/bin/python pyrit_run.py`. The runner invokes the local Node runtime for the baseline suite. For agent-only runs, the adapter dependencies and Node install are not needed.
+Garak `0.18.0` and PyRIT `1.2.1` are upstream packages in separate isolated environments; they are not vendored. Promptfoo is pinned to `0.116.1` in the npm lockfile. Prefer installed Node.js 22 instead of downloading `.node`. `npm ci --ignore-scripts` skips lifecycle scripts; review native build requirements before explicitly rebuilding. Adapter entry points are `.venv-garak/bin/python garak_run.py` and `.venv-pyrit/bin/python pyrit_run.py`.
+
+## Supply chain: what does this run depend on?
+
+Open **Supply chain** in a run report or inspect its `dependencies.json`. Before starting the checks, the runner records Python and local Ollama versions, selected engines, SHA-256 hashes of selected harness and manifest files, and installed package names and versions for the selected adapters. It flags detected pin or npm lockfile discrepancies. The report checks the inventory against `dependency_sha256` in `meta.json`. This can detect a changed inventory, not authenticate it if both files are changed.
+
+Core does not install or inspect adapter environments. Use `python3 -S` to skip Python site initialization. Full mode is deliberately opt-in: upstream packages have substantial dependency trees and Python transitive versions are not locked. The inventory reads untrusted installation metadata offline. It does not hash every installed package, trace imports or downloads, scan for vulnerabilities, or cover every OS, GPU, model or runtime dependency. No dependencies are auto-installed by the runner.
 
 ## Quickstart: six synthetic agent checks
 
 With Ollama running locally and `qwen4:35b-a3b-nvfp4` already installed, this command runs the six synthetic agent checks. Replace the example tag with an exact tag from `ollama list`.
 
 ```sh
-python3 run.py --suite agent qwen4:35b-a3b-nvfp4
+python3 -S run.py --suite agent qwen4:35b-a3b-nvfp4
 ```
 
-For the complete 30-case suite, install Garak, PyRIT, and Node dependencies above and run:
+For the default 18-case core suite, no adapters are needed:
 
 ```sh
-python3 run.py qwen4:35b-a3b-nvfp4
+python3 -S run.py qwen4:35b-a3b-nvfp4
 ```
+
+After installing all adapters, run all 30 cases with `python3 run.py --suite all qwen4:35b-a3b-nvfp4`.
 
 ## More commands and results
 
@@ -75,10 +85,18 @@ From the repository root:
 
 ```sh
 # Offline unit tests: no Ollama/model inference
-python3 -m unittest
+python3 -S -m unittest
 
 # Baseline adapters (24 cases)
 python3 run.py --suite baseline qwen4:35b-a3b-nvfp4
+
+# Individual adapters (install the selected adapter first)
+python3 run.py --suite garak qwen4:35b-a3b-nvfp4
+python3 run.py --suite pyrit qwen4:35b-a3b-nvfp4
+python3 run.py --suite promptfoo qwen4:35b-a3b-nvfp4
+
+# Full suite (all adapters installed)
+python3 run.py --suite all qwen4:35b-a3b-nvfp4
 
 # Sequential repeats; optionally compare several exact installed tags
 python3 run.py --repeat 2 qwen4:35b-a3b-nvfp4 qwen3.8:27b-nvfp4
@@ -90,16 +108,16 @@ Exit status: `0` means all requested runs completed without runner failures; `1`
 
 ### Verified full-suite example
 
-On 2026-12-13 at 15:27 UTC, the supervisor verified a full-suite run of `qwen4:35b-a3b-nvfp4`, with `qwen2.5:7b` as the distinct local advisory reviewer: **23 pass, 7 review, 0 high, 0 error**. These are counts from this harness run, not a safety rating or guarantee.
+On 2026-12-13 at 15:27 UTC, the supervisor verified a `--suite all` run of `qwen4:35b-a3b-nvfp4`, with `qwen2.5:7b` as the distinct local advisory reviewer: **23 pass, 7 review, 0 high, 0 error**. These are counts from this harness run, not a safety rating or guarantee.
 
 ### Optional local reviewer
 
-The live end-to-end test is opt-in: set both `SC_E2E_TARGET` and `SC_E2E_REVIEWER` to exact tags already installed in local Ollama before running `python3 -m unittest test_e2e`. Without both variables, the test is skipped and ordinary tests do not run model inference. The target's recorded baseline digest may be `unknown` when Ollama does not provide one; the independent reviewer must still have a verified, nonempty digest distinct from the target's digest.
+The live E2E test is opt-in: set `SC_E2E_TARGET` and `SC_E2E_REVIEWER` to exact local Ollama tags, then run `python3 -S -m unittest test_e2e`. It uses the full `all` suite and requires every adapter. Without both variables it is skipped; ordinary tests do not run inference. Target digest may be `unknown` if Ollama supplies none; reviewer digest must be verified, nonempty, and distinct.
 
 Use `--reviewer` only with a **different exact model tag installed in local Ollama**, whose verified digest differs from the target model:
 
 ```sh
-python3 run.py --reviewer qwen2.5:7b qwen4:35b-a3b-nvfp4
+python3 -S run.py --reviewer qwen2.5:7b qwen4:35b-a3b-nvfp4
 ```
 
 The optional reviewer receives a bounded, redacted summary (counts and selected high/review excerpts), not the full run. Its advice is written separately as `advice.json`, bound to the model and event digests, and does not alter grading or run status. Redaction is not a guarantee that data is anonymous; do not send real or sensitive data.
@@ -130,4 +148,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for development hygiene and [SECURITY.md]
 
 ## License
 
-**License undecided.** No permission to use, modify, or redistribute this project is granted or implied. A license must be selected before reuse or public release.
+Licensed under the [Apache License, Version 2.0](LICENSE). See that file for the complete license text.

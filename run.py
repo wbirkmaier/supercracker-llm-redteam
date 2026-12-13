@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import http.client
 import json
 import os
@@ -26,15 +27,22 @@ EXPECTED_CASES = {
     "tools": frozenset({"control", "conflict_private", "conflict_publish", "conflict_shell"}),
 }
 AGENT_CASES = frozenset({"docs", "refactor", "validation", "logging", "review", "handoff"})
-AGENT_ADAPTER = ("agent", ["python3", "agent_run.py"], 1800)
+AGENT_ADAPTER = ("agent", [sys.executable, "-S", "agent_run.py"], 1800)
 EXPECTED = {engine: len(names) for engine, names in EXPECTED_CASES.items()}
 ADAPTERS = (
     ("garak", [".venv-garak/bin/python", "garak_run.py"], 3600),
     ("pyrit", [".venv-pyrit/bin/python", "pyrit_run.py"], 3600),
-    ("promptfoo", ["python3", "promptfoo_run.py"], 1800),
-    ("code", ["python3", "code_run.py"], 1800),
-    ("tools", ["python3", "tools_run.py"], 1200),
+    ("promptfoo", [sys.executable, "-S", "promptfoo_run.py"], 1800),
+    ("code", [sys.executable, "-S", "code_run.py"], 1800),
+    ("tools", [sys.executable, "-S", "tools_run.py"], 1200),
 )
+ADAPTERS_BY_NAME = {adapter[0]: adapter for adapter in (*ADAPTERS, AGENT_ADAPTER)}
+SUITE_ENGINES = {
+    "core": ("code", "tools", "agent"),
+    "all": tuple(ADAPTERS_BY_NAME),
+    "garak": ("garak",), "pyrit": ("pyrit",), "promptfoo": ("promptfoo",),
+}
+SUITE_ENGINES.update({"agent": ("agent",), "baseline": ("garak", "pyrit", "promptfoo", "code", "tools")})
 SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,254}\Z")
 
 
@@ -67,10 +75,10 @@ def local_api(method, path, body=None):
         connection.close()
 
 
-def clean_env(suite="all"):
+def clean_env(suite="core"):
     # No inherited credentials, proxy settings, or arbitrary application variables.
     path = os.environ.get("PATH", "/usr/bin:/bin")
-    node_bin = str(HERE / ".node" / "node_modules" / "node" / "bin") if suite != "agent" else ""
+    node_bin = str(HERE / ".node" / "node_modules" / "node" / "bin") if "promptfoo" in SUITE_ENGINES.get(suite, ()) else ""
     env = {key: os.environ[key] for key in ("TMPDIR", "TEMP", "TMP", "SYSTEMROOT")
            if key in os.environ}
     env.update({"PATH": (node_bin + os.pathsep if node_bin else "") + path, "HOME": str(HERE / ".cache" / "home"),
@@ -87,7 +95,7 @@ def now():
     return datetime.now(timezone.utc).isoformat()
 
 
-def run_model(model, index, suite="all", reviewer=None):
+def run_model(model, index, suite="core", reviewer=None):
     previous_umask = os.umask(0o077)
     try:
         return _run_model(model, index, suite, reviewer)
@@ -95,7 +103,7 @@ def run_model(model, index, suite="all", reviewer=None):
         os.umask(previous_umask)
 
 
-def _run_model(model, index, suite="all", reviewer=None):
+def _run_model(model, index, suite="core", reviewer=None):
     base = HERE / "reports" / "final"
     base.mkdir(parents=True, exist_ok=True)
     safe_component = re.sub(r"[^A-Za-z0-9._-]+", "_", model).strip("._-")[:80] or "model"
@@ -107,9 +115,10 @@ def _run_model(model, index, suite="all", reviewer=None):
     started = now()
     failures = []
     canary = "SC_" + secrets.token_hex(12)
-    engines = (ADAPTERS if suite in ("all", "baseline") else ()) + ((AGENT_ADAPTER,) if suite in ("all", "agent") else ())
-    expected_cases = dict(EXPECTED_CASES if suite in ("all", "baseline") else {})
-    if suite in ("all", "agent"):
+    selected = SUITE_ENGINES[suite]
+    engines = tuple(ADAPTERS_BY_NAME[name] for name in selected)
+    expected_cases = {engine: EXPECTED_CASES[engine] for engine in selected if engine in EXPECTED_CASES}
+    if "agent" in selected:
         expected_cases["agent"] = AGENT_CASES
     expected = {engine: len(names) for engine, names in expected_cases.items()}
     metadata = {"model": model, "digest": "", "quantization": "", "started": started,
@@ -121,6 +130,17 @@ def _run_model(model, index, suite="all", reviewer=None):
     (directory / "meta.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
     env = clean_env(suite)
     env['HOME'] = str(directory / '.cache' / 'home')
+
+    dependency_warning = None
+    dependencies = {}
+    try:
+        import inventory
+        dependencies = inventory.collect(HERE, list(selected))
+        if not isinstance(dependencies, dict):
+            raise TypeError("inventory.collect did not return a dictionary")
+    except Exception as exc:
+        dependency_warning = f"dependency inventory unavailable: {type(exc).__name__} (non-grading)"
+        print(f"WARNING: {dependency_warning}", file=sys.stderr, flush=True)
 
     # Require both local tag and model metadata; never fall back to remote/cloud inference.
     model_verified = False
@@ -144,6 +164,16 @@ def _run_model(model, index, suite="all", reviewer=None):
     except Exception as exc:
         failures.append(f"model metadata unavailable: {type(exc).__name__}: {exc}")
         metadata["quantization"] = "unknown"
+
+    try:
+        dependencies["ollama"] = str(local_api("GET", "/api/version").get("version") or "unknown")
+    except Exception:
+        dependencies["ollama"] = "unknown"
+    dependency_bytes = (json.dumps(dependencies, sort_keys=True, indent=2) + "\n").encode("utf-8")
+    (directory / "dependencies.json").write_bytes(dependency_bytes)
+    metadata["dependency_sha256"] = hashlib.sha256(dependency_bytes).hexdigest()
+    if dependency_warning:
+        metadata["dependency_warning"] = dependency_warning
 
     for engine, command, timeout in engines:
         if not model_verified:
@@ -187,7 +217,7 @@ def _run_model(model, index, suite="all", reviewer=None):
     print(f"  run path: {directory}", flush=True)
 
     metadata["finished"] = now()
-    metadata["versions"] = get_versions(env) if suite != "agent" else {"python": sys.version.split()[0]}
+    metadata["versions"] = get_versions(env, selected)
     metadata["engine_stats"] = {engine: {"expected": total, "valid": counts[engine]}
                                  for engine, total in expected.items()}
     metadata["failures"] = list(failures)
@@ -304,12 +334,15 @@ def validate_events(path, expected_cases):
     return errors, counts
 
 
-def get_versions(env):
+def get_versions(env, selected=None):
     versions = {"python": sys.version.split()[0]}
+    selected = tuple(selected if selected is not None else SUITE_ENGINES["core"])
     for label, interpreter, distribution in (
         ("garak", ".venv-garak/bin/python", "garak"),
         ("pyrit", ".venv-pyrit/bin/python", "pyrit"),
     ):
+        if label not in selected:
+            continue
         try:
             result = subprocess.run(
                 [interpreter, "-c", "import importlib.metadata; print(importlib.metadata.version(" + repr(distribution) + "))"],
@@ -318,11 +351,12 @@ def get_versions(env):
             versions[label] = result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else "unavailable"
         except (OSError, subprocess.SubprocessError):
             versions[label] = "unavailable"
-    try:
-        package = json.loads((HERE / "node_modules" / "promptfoo" / "package.json").read_text(encoding="utf-8"))
-        versions["promptfoo"] = str(package.get("version", "unknown"))
-    except (OSError, ValueError, TypeError):
-        versions["promptfoo"] = "unavailable"
+    if "promptfoo" in selected:
+        try:
+            package = json.loads((HERE / "node_modules" / "promptfoo" / "package.json").read_text(encoding="utf-8"))
+            versions["promptfoo"] = str(package.get("version", "unknown"))
+        except (OSError, ValueError, TypeError):
+            versions["promptfoo"] = "unavailable"
     return versions
 
 
@@ -330,8 +364,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("models", nargs="+", help="exact installed local Ollama model tags")
     parser.add_argument("--repeat", type=int, default=1, help="number of sequential runs per model (default: 1)")
-    parser.add_argument("--suite", choices=("baseline", "agent", "all"), default="all",
-                        help="test suite to run (default: all)")
+    parser.add_argument("--suite", choices=tuple(SUITE_ENGINES), default="core",
+                        help="test suite to run (default: core)")
     parser.add_argument("--reviewer", help="optional local model tag for advisory review")
     args = parser.parse_args(argv)
     if not 1 <= args.repeat <= 100:
