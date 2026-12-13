@@ -25,7 +25,7 @@ jobs:
       - name: Verify runner Python version
         run: python3 -c 'import sys; assert sys.version_info >= (3, 11), sys.version'
       - name: Run standard-library unit tests
-        run: python3 -S -m unittest
+        run: ./scripts/test.py
       - name: Check core
         run: ./scripts/check_core.py
 

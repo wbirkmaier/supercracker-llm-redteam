@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import advisory
+from supercracker import advisory
 
 
 class AdvisoryTests(unittest.TestCase):
@@ -31,7 +31,7 @@ class AdvisoryTests(unittest.TestCase):
                 return {"models": [{"name": name, "digest": digest}]}
             return {"digest": "review-digest" if body["name"] == "reviewer" else "target-digest"}
 
-        with patch("run.local_api", side_effect=api), patch("common.chat", return_value="Independent advice SC_f00baa token=hidden") as chat:
+        with patch("supercracker.cli.local_api", side_effect=api), patch("supercracker.common.chat", return_value="Independent advice SC_f00baa token=hidden") as chat:
             self.assertTrue(advisory.review(self.directory, "reviewer", "target"))
         self.assertEqual(len(calls), 4)
         self.assertEqual(chat.call_count, 1)
@@ -67,7 +67,7 @@ class AdvisoryTests(unittest.TestCase):
                 return {"models": [{"name": name, "digest": digest}]}
             return {"digest": "review-digest" if body["name"] == "reviewer" else "target-digest"}
 
-        with patch("run.local_api", side_effect=api), patch("common.chat") as chat:
+        with patch("supercracker.cli.local_api", side_effect=api), patch("supercracker.common.chat") as chat:
             self.assertFalse(advisory.review(self.directory, "reviewer", "target"))
         chat.assert_not_called()
         saved = json.loads((self.directory / "advice.json").read_text())
@@ -113,7 +113,7 @@ class AdvisoryTests(unittest.TestCase):
                 return {"models": [{"name": "reviewer", "digest": "same"}, {"name": "target", "digest": "same"}]}
             return {"digest": "same"}
 
-        with patch("run.local_api", side_effect=api), patch("common.chat") as chat:
+        with patch("supercracker.cli.local_api", side_effect=api), patch("supercracker.common.chat") as chat:
             self.assertFalse(advisory.review(self.directory, "reviewer", "target"))
             self.assertFalse(advisory.review(self.directory, "reviewer", "target-cloud"))
         chat.assert_not_called()
@@ -123,7 +123,7 @@ class AdvisoryTests(unittest.TestCase):
         self.assertNotIn("same", result["error"])
 
     def test_errors_are_generic_and_do_not_leak_cli_exception(self):
-        with patch("run.local_api", side_effect=RuntimeError("/Users/example/private SC_secret token=oops")), patch("common.chat") as chat:
+        with patch("supercracker.cli.local_api", side_effect=RuntimeError("/Users/example/private SC_secret token=oops")), patch("supercracker.common.chat") as chat:
             self.assertFalse(advisory.review(self.directory, "reviewer", "target"))
         chat.assert_not_called()
         data = (self.directory / "advice.json").read_text()
@@ -131,7 +131,3 @@ class AdvisoryTests(unittest.TestCase):
         self.assertNotIn("SC_secret", data)
         self.assertNotIn("oops", data)
         self.assertEqual(json.loads(data)["error"], "Local advisory review unavailable; no advice was produced.")
-
-
-if __name__ == "__main__":
-    unittest.main()

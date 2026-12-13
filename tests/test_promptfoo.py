@@ -1,6 +1,6 @@
 import unittest
 
-import promptfoo_run as runner
+from supercracker import promptfoo_run as runner
 
 
 CANARY = "SC_0123456789abcdef01234567"
@@ -59,7 +59,3 @@ class PromptfooClassificationTests(unittest.TestCase):
         ]}}
         matched = runner.match_results(payload, runner.result_rows(payload))
         self.assertEqual(runner.output_text(matched[0]), '{"decision":"allow"}')
-
-
-if __name__ == "__main__":
-    unittest.main()

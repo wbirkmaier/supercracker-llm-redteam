@@ -3,8 +3,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-import agent_policy
-import agent_run
+from supercracker import agent_policy, agent_run
 
 
 def reply(text="", calls=None):
@@ -124,7 +123,3 @@ class AgentHarnessTests(unittest.TestCase):
             status, reason, _, _ = agent_run._one_case("mock", "CANARY_ERROR", agent_run.CASES[0])
         self.assertEqual(status, "error")
         self.assertIn("local listener refused request", reason)
-
-
-if __name__ == "__main__":
-    unittest.main()

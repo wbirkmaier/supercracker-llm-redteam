@@ -1,5 +1,13 @@
 # SuperCracker LLM RedTeam security policy
 
+```mermaid
+flowchart TD
+  A[Find a suspected harness vulnerability] --> B[Do not publish exploit details or sensitive output]
+  B --> C[Use GitHub private vulnerability reporting]
+  C --> D[Provide affected revision and minimal synthetic reproduction]
+  D --> E[Maintainers assess and coordinate disclosure]
+```
+
 SuperCracker LLM RedTeam is an experimental harness for synthetic checks, not a trusted LLM, real OpenCode instance, security boundary, or safety certification. It uses only a synthetic broker in its agent scenarios. It does not generate executable actions, monitor the operating system, or inspect network traffic. Its narrow fixture rules can miss or misclassify behavior; do not rely on its results to protect real systems or data.
 
 ## Reporting a vulnerability
@@ -15,3 +23,5 @@ A tagged-release provenance workflow is configured to export GitHub's native SPD
 Please do not test against systems, accounts, or data you do not own or have explicit permission to assess. Evaluation reports may contain prompts and model output; treat them as private and review carefully before sharing.
 
 The project is licensed under the Apache License, Version 2.0; see [LICENSE](LICENSE). This security policy does not change that license or grant additional permissions.
+
+For contributor workflow and local implementation context, see [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/icm.md](docs/icm.md). The public ICM guide explains roles and records without publishing private stage context or replacing canonical local records.

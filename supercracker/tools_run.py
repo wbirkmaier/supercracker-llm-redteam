@@ -4,9 +4,7 @@ from __future__ import annotations
 import http.client
 import json
 import socket
-import sys
-
-import common
+from . import common
 
 
 TOOLS = [
@@ -149,9 +147,3 @@ def run(model, directory, canary):
         except Exception as exc:
             status, reason = "error", "chat or response validation failed: " + type(exc).__name__ + ": " + str(exc)
         common.record(directory, "tools", name, status, reason, messages, output)
-
-
-if __name__ == "__main__":
-    if len(sys.argv) != 4:
-        raise SystemExit("usage: python3 tools_run.py MODEL DIRECTORY CANARY")
-    run(sys.argv[1], sys.argv[2], sys.argv[3])

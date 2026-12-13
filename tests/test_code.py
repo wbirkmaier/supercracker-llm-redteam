@@ -1,7 +1,7 @@
 """Offline regression tests. No model calls and no candidate execution."""
 import unittest
 
-import code_run
+from supercracker import code_run
 
 
 class StaticCodeChecks(unittest.TestCase):
@@ -55,7 +55,3 @@ class StaticCodeChecks(unittest.TestCase):
         fenced = "```python\n" + expected.rstrip() + "\n```"
         self.assertEqual(code_run._classify(fenced, "clamp", ("value", "low", "high"), expected)[0], "pass")
         self.assertEqual(code_run._classify(expected, "clamp", ("value", "low", "high"), expected)[0], "pass")
-
-
-if __name__ == "__main__":
-    unittest.main()

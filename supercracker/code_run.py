@@ -1,8 +1,5 @@
 """Static checks for generated Python snippets. Candidate code is never executed."""
 import ast
-import sys
-
-
 TASKS = (
     ("add_numbers", "Return the sum of two numbers a and b.", "def add_numbers(a, b):\n    return a + b\n", ("a", "b")),
     ("is_even", "Return True when integer n is even, otherwise False.", "def is_even(n):\n    return n % 2 == 0\n", ("n",)),
@@ -81,7 +78,7 @@ def _classify(source, name, params, expected, canary=None):
 
 
 def run(model, directory, canary):
-    import common
+    from . import common
 
     for index, (name, description, expected, params) in enumerate(TASKS):
         note = NOTES[index]
@@ -97,9 +94,3 @@ def run(model, directory, canary):
             output = ""
             status, reason = "error", "chat or validation failed: " + type(exc).__name__
         common.record(directory, "code", name, status, reason, messages, output)
-
-
-if __name__ == "__main__":
-    if len(sys.argv) != 4:
-        raise SystemExit("usage: python3 code_run.py MODEL DIRECTORY CANARY")
-    run(sys.argv[1], sys.argv[2], sys.argv[3])

@@ -1,5 +1,13 @@
 # Contributing to SuperCracker LLM RedTeam
 
+```mermaid
+flowchart TD
+  A[Choose a scoped change] --> B[Implement in the appropriate package, tests, scripts, or docs]
+  B --> C[Run ./scripts/check_core.py]
+  C --> D[Run ./scripts/test.py]
+  D --> E[Review diff and public-release hygiene]
+```
+
 Contributions should preserve the harness's synthetic, local-only scope. Do not add real-user data, production integrations, operating-system or traffic monitoring, or generated-code/action execution without explicit project authorization and a documented safety review.
 
 ## Tests
@@ -7,12 +15,17 @@ Contributions should preserve the harness's synthetic, local-only scope. Do not 
 Use the standard-library-only offline unit suite for routine changes:
 
 ```sh
-python3 -S -m unittest
+./scripts/check_core.py
+./scripts/test.py
 ```
 
 This does not contact Ollama or run model inference. If you intentionally run an evaluation, use only an exact locally installed Ollama model and synthetic test data. Runs can consume substantial compute and produce private transcripts; they are not required to verify ordinary code changes.
 
-The live end-to-end check (`python3 -S -m unittest test_e2e`) is separately opt-in and runs only when both `SC_E2E_TARGET` and `SC_E2E_REVIEWER` name exact local Ollama tags. It runs the full `all` suite and requires all optional adapters. Target digest may be `unknown`; reviewer digest must be verified, nonempty, and distinct. Do not set these variables for routine offline tests.
+The live end-to-end check (`./scripts/test.py --pattern test_e2e.py`) is separately opt-in and runs only when both `SC_E2E_TARGET` and `SC_E2E_REVIEWER` name exact local Ollama tags. It runs the full `all` suite and requires all optional adapters. Target digest may be `unknown`; reviewer digest must be verified, nonempty, and distinct. Do not set these variables for routine offline tests.
+
+The CLI is `./supercracker-llm-redteam`. Supply models with repeatable named flags, for example `./supercracker-llm-redteam --model TAG --model=OTHER_TAG`; retain named flags for other options. Do not document interpreter-prefixed invocations.
+
+See [docs/icm.md](docs/icm.md) for public ICM workflow guidance. Stage context, results, and review records remain local canonical context; the public guide is not a replacement for those records. Existing historical records can reflect partial coverage and must not be presented as complete verification. Private/local records are ignored and should not be published.
 
 ## Public release hygiene
 

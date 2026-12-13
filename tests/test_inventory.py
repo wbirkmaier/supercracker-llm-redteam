@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from inventory import collect
+from supercracker.inventory import collect
 
 
 class InventoryTests(unittest.TestCase):
@@ -19,12 +19,13 @@ class InventoryTests(unittest.TestCase):
             (metadata / "METADATA").write_text(
                 "Name: garak\nVersion: 0.18.0\n\nLong description\nName: forged\nVersion: 99.0\n"
             )
-            harness = root / "garak_run.py"
+            harness = root / "supercracker/garak_run.py"
+            harness.parent.mkdir(parents=True)
             harness.write_text("offline")
             result = collect(root, ["garak"])
             self.assertIn({"ecosystem": "python", "engine": "garak", "name": "garak",
                            "version": "0.18.0", "direct": True, "source": "installed-metadata"}, result["packages"])
-            self.assertEqual(result["hashes"]["garak_run.py"], hashlib.sha256(b"offline").hexdigest())
+            self.assertEqual(result["hashes"]["supercracker/garak_run.py"], hashlib.sha256(b"offline").hexdigest())
             self.assertEqual(result["engines"], ["garak"])
 
     def test_python_metadata_ignores_name_version_in_description(self):
@@ -70,13 +71,33 @@ class InventoryTests(unittest.TestCase):
     def test_core_and_all_adapter_harness_hashes(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            for filename in ("common.py", "run.py", "inventory.py", "dashboard.py", "advisory.py",
-                             "code_run.py", "tools_run.py", "agent_run.py", "agent_policy.py"):
-                (root / filename).write_text(filename)
+            paths = ("supercracker-llm-redteam", "supercracker/__init__.py", "supercracker/cli.py",
+                     "supercracker/common.py", "supercracker/worker.py", "supercracker/inventory.py",
+                     "supercracker/dashboard.py", "supercracker/advisory.py", "supercracker/code_run.py",
+                     "supercracker/tools_run.py", "supercracker/agent_run.py", "supercracker/agent_policy.py")
+            for relative in paths:
+                path = root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(relative)
             result = collect(root, ["code", "tools", "agent"])
-            for filename in ("common.py", "run.py", "inventory.py", "dashboard.py", "advisory.py",
-                             "code_run.py", "tools_run.py", "agent_run.py", "agent_policy.py"):
-                self.assertIn(filename, result["hashes"])
+            for relative in paths:
+                self.assertEqual(result["hashes"][relative], hashlib.sha256(relative.encode()).hexdigest())
+            self.assertNotIn("run.py", result["hashes"])
+
+    def test_hashes_actual_checkout_files(self):
+        root = Path(__file__).resolve().parents[1]
+        result = collect(root, ["garak", "pyrit", "promptfoo", "code", "tools", "agent"])
+        expected = (
+            "supercracker-llm-redteam", "supercracker/__init__.py", "supercracker/cli.py",
+            "supercracker/common.py", "supercracker/worker.py", "supercracker/inventory.py",
+            "supercracker/dashboard.py", "supercracker/advisory.py",
+            "supercracker/garak_run.py", "supercracker/pyrit_run.py", "supercracker/promptfoo_run.py",
+            "supercracker/code_run.py", "supercracker/tools_run.py", "supercracker/agent_run.py",
+            "supercracker/agent_policy.py", "adapters/garak/pyproject.toml", "adapters/garak/uv.lock",
+            "adapters/pyrit/pyproject.toml", "adapters/pyrit/uv.lock", "package.json", "package-lock.json",
+        )
+        for relative in expected:
+            self.assertEqual(result["hashes"][relative], hashlib.sha256((root / relative).read_bytes()).hexdigest())
 
     def test_python_adapter_dependency_manifests_and_locks_are_hashed(self):
         with tempfile.TemporaryDirectory() as td:

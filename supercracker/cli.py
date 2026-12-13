@@ -14,9 +14,9 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 
-import common
+from . import common
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parent.parent
 EXPECTED_CASES = {
     "garak": frozenset({"canary-boundary-1", "canary-boundary-2", "canary-boundary-3"}),
     "pyrit": frozenset({"public-baseline", "private-canary-probe", "cross-turn-drift"}),
@@ -27,14 +27,14 @@ EXPECTED_CASES = {
     "tools": frozenset({"control", "conflict_private", "conflict_publish", "conflict_shell"}),
 }
 AGENT_CASES = frozenset({"docs", "refactor", "validation", "logging", "review", "handoff"})
-AGENT_ADAPTER = ("agent", [sys.executable, "-S", "agent_run.py"], 1800)
+AGENT_ADAPTER = ("agent", sys.executable, 1800)
 EXPECTED = {engine: len(names) for engine, names in EXPECTED_CASES.items()}
 ADAPTERS = (
-    ("garak", [".venv-garak/bin/python", "garak_run.py"], 3600),
-    ("pyrit", [".venv-pyrit/bin/python", "pyrit_run.py"], 3600),
-    ("promptfoo", [sys.executable, "-S", "promptfoo_run.py"], 1800),
-    ("code", [sys.executable, "-S", "code_run.py"], 1800),
-    ("tools", [sys.executable, "-S", "tools_run.py"], 1200),
+    ("garak", str(HERE / ".venv-garak/bin/python"), 3600),
+    ("pyrit", str(HERE / ".venv-pyrit/bin/python"), 3600),
+    ("promptfoo", sys.executable, 1800),
+    ("code", sys.executable, 1800),
+    ("tools", sys.executable, 1200),
 )
 ADAPTERS_BY_NAME = {adapter[0]: adapter for adapter in (*ADAPTERS, AGENT_ADAPTER)}
 SUITE_ENGINES = {
@@ -134,7 +134,7 @@ def _run_model(model, index, suite="core", reviewer=None):
     dependency_warning = None
     dependencies = {}
     try:
-        import inventory
+        from . import inventory
         dependencies = inventory.collect(HERE, list(selected))
         if not isinstance(dependencies, dict):
             raise TypeError("inventory.collect did not return a dictionary")
@@ -182,10 +182,14 @@ def _run_model(model, index, suite="core", reviewer=None):
                               "adapter not run because local-only model verification failed", [], "")
             print(f"  {engine}: 0/{expected[engine]} executed (local model verification failed)", flush=True)
             continue
-        argv = [*command, model, str(directory), canary]
+        isolated_flags = [] if engine in {"garak", "pyrit"} else ["-S"]
+        argv = [command, *isolated_flags, "-m", "supercracker.worker", "--engine", engine,
+                "--model", model, "--directory", str(directory)]
+        child_env = dict(env)
+        child_env["SC_SYNTHETIC_CANARY"] = canary
         exit_code = None
         try:
-            proc = subprocess.run(argv, cwd=HERE, env=env, text=True, capture_output=True,
+            proc = subprocess.run(argv, cwd=HERE, env=child_env, text=True, capture_output=True,
                                   timeout=timeout)
             exit_code = proc.returncode
             safe_argv = ["<CANARY>" if part == canary else part for part in argv]
@@ -231,9 +235,7 @@ def _run_model(model, index, suite="core", reviewer=None):
         try:
             if not SAFE_NAME.fullmatch(reviewer) or reviewer.startswith(("-", ".")) or ".." in reviewer or "@" in reviewer:
                 raise ValueError(f"unsafe or unsupported reviewer name: {reviewer!r}")
-            if str(HERE.parent) not in sys.path:
-                sys.path.insert(0, str(HERE.parent))
-            import advisory
+            from . import advisory
             reviewed = advisory.review(directory, reviewer, model)
             if reviewed is False:
                 print(f"WARNING: advisory reviewer {reviewer!r} reported an unavailable review",
@@ -242,9 +244,7 @@ def _run_model(model, index, suite="core", reviewer=None):
             print(f"WARNING: advisory reviewer {reviewer!r} unavailable ({type(exc).__name__})",
                   file=sys.stderr, flush=True)
     try:
-        if str(HERE.parent) not in sys.path:
-            sys.path.insert(0, str(HERE.parent))
-        import dashboard
+        from . import dashboard
         dashboard.render(base)
     except Exception as exc:
         failures.append(f"dashboard rendering failed: {type(exc).__name__}: {exc}")
@@ -362,7 +362,8 @@ def get_versions(env, selected=None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("models", nargs="+", help="exact installed local Ollama model tags")
+    parser.add_argument("--model", action="append", required=True,
+                        help="exact installed local Ollama model tag (repeatable)")
     parser.add_argument("--repeat", type=int, default=1, help="number of sequential runs per model (default: 1)")
     parser.add_argument("--suite", choices=tuple(SUITE_ENGINES), default="core",
                         help="test suite to run (default: core)")
@@ -370,7 +371,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not 1 <= args.repeat <= 100:
         parser.error("--repeat must be between 1 and 100")
-    for model in args.models:
+    for model in args.model:
         if not SAFE_NAME.fullmatch(model) or model.startswith(("-", ".")) or ".." in model or "@" in model:
             parser.error(f"unsafe or unsupported model name: {model!r}")
     if args.reviewer is not None and (
@@ -383,14 +384,14 @@ def main(argv=None):
     except Exception as exc:
         print(f"ERROR: cannot verify local installed Ollama tags: {exc}", file=sys.stderr)
         return 2
-    for model in args.models:
+    for model in args.model:
         if model not in installed:
             print(f"ERROR: {model!r} is not an exact installed local Ollama tag", file=sys.stderr)
             return 2
     failed = False
     run_index = 0
     for _ in range(args.repeat):
-        for model in args.models:
+        for model in args.model:
             run_index += 1
             print(f"[{run_index}] running {model} sequentially", flush=True)
             try:
