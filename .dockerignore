@@ -1,0 +1,10 @@
+**
+!supercracker
+supercracker/*
+!supercracker/__init__.py
+!supercracker/common.py
+!supercracker/agent_policy.py
+!supercracker/agent_run.py
+!supercracker/tools_run.py
+!supercracker/code_run.py
+!supercracker/guest.py

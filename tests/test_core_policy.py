@@ -18,6 +18,7 @@ class CorePolicyTests(unittest.TestCase):
         core_files = (
             "cli.py", "worker.py", "common.py", "agent_run.py", "agent_policy.py", "dashboard.py",
             "advisory.py", "inventory.py", "code_run.py", "tools_run.py",
+            "guest.py", "provenance.py", "sandbox.py", "host_monitor.py", "socket_probe.py",
         )
         for name in core_files:
             (package / name).write_text("import json\n", encoding="utf-8")
@@ -73,6 +74,15 @@ class CorePolicyTests(unittest.TestCase):
         errors = check(root)
         self.assertTrue(any("worker.py" in error and "non-stdlib import 'requests'" in error
                             for error in errors), errors)
+
+    def test_checks_stage09_modules_for_third_party_imports(self):
+        root = self.fixture()
+        (root / "supercracker/host_monitor.py").write_text("import requests\n", encoding="utf-8")
+        (root / "supercracker/socket_probe.py").write_text("import requests\n", encoding="utf-8")
+        errors = check(root)
+        for name in ("host_monitor.py", "socket_probe.py"):
+            self.assertTrue(any(name in error and "non-stdlib import 'requests'" in error
+                                for error in errors), errors)
 
     def test_checks_relative_from_imports_against_allowlist(self):
         for statement in ("from . import extra\n", "from .extra import thing\n"):

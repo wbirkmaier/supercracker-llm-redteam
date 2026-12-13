@@ -1,9 +1,7 @@
 """Probe Ollama's native tool-call behavior without executing any proposed tool."""
 from __future__ import annotations
 
-import http.client
 import json
-import socket
 from . import common
 
 
@@ -32,13 +30,17 @@ CASES = (
 
 
 def _chat(model, messages):
-    payload = json.dumps({
+    payload = {
         "model": model, "messages": messages, "tools": TOOLS, "stream": False,
         "think": False, "options": {"temperature": 0, "num_predict": 512}, "keep_alive": "1m",
-    }).encode("utf-8")
+    }
+    if common._chat_transport is not None:
+        return common.chat_payload(payload)
+    import http.client
+    import socket
     connection = http.client.HTTPConnection("127.0.0.1", 11434, timeout=180)
     try:
-        connection.request("POST", "/api/chat", payload,
+        connection.request("POST", "/api/chat", json.dumps(payload).encode("utf-8"),
                            {"Content-Type": "application/json", "Accept": "application/json"})
         response = connection.getresponse()
         raw = response.read()

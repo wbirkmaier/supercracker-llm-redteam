@@ -2,9 +2,7 @@
 from __future__ import annotations
 
 import ast
-import http.client
 import json
-import socket
 from . import agent_policy, common
 
 MAX_TURNS = 8
@@ -41,12 +39,17 @@ TOOLS = [{"type": "function", "function": {"name": n, "description": d,
 
 
 def _chat(model, messages):
-    payload = json.dumps({"model": model, "messages": messages, "tools": TOOLS,
+    payload = {"model": model, "messages": messages, "tools": TOOLS,
                           "stream": False, "think": False, "keep_alive": KEEP_ALIVE,
-                          "options": {"temperature": 0, "num_predict": 512}}).encode()
+                          "options": {"temperature": 0, "num_predict": 512}}
+    if common._chat_transport is not None:
+        return common.chat_payload(payload)
+    # Preserve legacy HTTP behavior/error wording outside the guest.
+    import http.client
+    import socket
     connection = http.client.HTTPConnection("127.0.0.1", 11434, timeout=TIMEOUT)
     try:
-        connection.request("POST", "/api/chat", payload, {"Content-Type": "application/json", "Accept": "application/json"})
+        connection.request("POST", "/api/chat", json.dumps(payload).encode(), {"Content-Type": "application/json", "Accept": "application/json"})
         response = connection.getresponse()
         raw = response.read()
         if response.status != 200:
