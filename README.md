@@ -1,7 +1,5 @@
 # SuperCracker LLM RedTeam
 
-# SuperCracker LLM RedTeam
-
 **A defensive, local-first evaluation harness for testing Ollama models and tool-using agents on Apple Silicon—without letting untrusted models touch your filesystem, network, or real tools.**
 
 > **TL;DR**
