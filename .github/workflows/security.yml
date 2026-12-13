@@ -63,6 +63,6 @@ jobs:
       pull-requests: read
     steps:
       # v4.6.0 — https://github.com/actions/dependency-review-action/releases/tag/v4.6.0
-      - uses: actions/dependency-review-action@ce3cf9537a52e8119d91fd484ab5b8a807627bf8
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec
         with:
           fail-on-severity: high
