@@ -168,6 +168,183 @@ def _supply_chain_panel(folder: Path, meta: dict) -> str:
         return f'<section class="panel"><h2>Supply chain</h2>{warning}</section>'
 
 
+def _provenance_panel(folder: Path, meta: dict) -> str:
+    """Render provenance verification separately from artifact integrity."""
+    expected = meta.get("digest")
+    path = folder / "provenance.json"
+    status, value, artifact_sha256 = "unknown", {}, "Unknown"
+    try:
+        raw = path.read_bytes()
+        artifact_sha256 = hashlib.sha256(raw).hexdigest()
+        parsed = json.loads(raw.decode("utf-8"))
+        if not isinstance(parsed, dict):
+            raise ValueError("expected object")
+        value = parsed
+        declared_status = value.get("status")
+        if declared_status in {"mismatch", "unknown", "inspected", "matched"}:
+            status = declared_status
+        elif value:
+            status = "inspected"
+    except (OSError, UnicodeError, ValueError):
+        status = "unknown"
+    if value.get("blocked") is True and status == "matched":
+        status = "mismatch"
+    expected_artifact = meta.get("provenance_sha256")
+    if status == "matched" and (not isinstance(expected_artifact, str) or artifact_sha256 != expected_artifact):
+        status = "mismatch"
+    model = value.get("model", "Unknown")
+    digest = value.get("digest", "Unknown")
+    manifest = value.get("manifest_sha256", "Unknown")
+    effective_manifest = value.get("effective_manifest_sha256")
+    nested_child_validated = value.get("nested_child_validated") is True
+    layers = value.get("layers", [])
+    warnings = value.get("warnings", [])
+    directives = value.get("directives", [])
+    if not isinstance(layers, list): layers = []
+    if not isinstance(warnings, list) or not all(isinstance(x, str) for x in warnings): warnings = ["Malformed provenance warnings."]
+    if not isinstance(directives, list) or not all(isinstance(x, str) for x in directives): directives = ["Malformed provenance directives."]
+    valid_layers = [x for x in layers if isinstance(x, dict)]
+    layer_groups = {}
+    for layer in valid_layers:
+        layer_type = str(layer.get("type", "unknown"))
+        layer_groups[layer_type] = layer_groups.get(layer_type, 0) + 1
+    layer_summary = "".join(f"<li>{_e(kind)}: {count} layer(s)</li>" for kind, count in sorted(layer_groups.items()))
+    layer_html = "".join(f'<li>{_e(x.get("type", "unknown"))} · {_e(x.get("digest", "unknown"))} · {_e(x.get("size", "unknown"))} · SHA verification: {_e(x.get("verification", "unknown"))}</li>' for x in valid_layers)
+    warning_html = "".join(f"<li>{_e(x)}</li>" for x in warnings)
+    directive_html = "".join(f"<li>{_e(x)}</li>" for x in directives)
+    provenance_expected = value.get("expected")
+    if status == "matched" and (model != meta.get("model") or digest != meta.get("digest")):
+        status = "mismatch"
+    artifact_integrity = ("matches metadata" if isinstance(expected_artifact, str) and artifact_sha256 == expected_artifact
+                          else "does not match metadata" if isinstance(expected_artifact, str) else "not supplied")
+    child_manifest_html = (f' · <b>Validated child manifest SHA-256:</b> {_e(effective_manifest if effective_manifest is not None else "Unknown")}'
+                           if nested_child_validated else "")
+    digest_match = isinstance(meta.get("digest"), str) and isinstance(digest, str) and digest == meta["digest"]
+    digest_result = "matches run metadata" if digest_match else "does not match or is unavailable"
+    return (f'<section class="panel"><h2>Model provenance</h2><p><b>Provenance status:</b> {_e(status)} · <b>Blocked:</b> {"Yes" if value.get("blocked") is True else "No / not recorded"}</p>'
+            f'<p><b>Model:</b> {_e(model)} · <b>Expected digest:</b> {_e(provenance_expected if provenance_expected is not None else "Unknown")}</p>'
+            f'<p><b>Run digest:</b> {_e(meta.get("digest", "Unknown"))} · <b>Provenance digest:</b> {_e(digest)} ({_e(digest_result)})</p>'
+            f'<p><b>{"Raw parent" if nested_child_validated else "Raw"} manifest SHA-256:</b> {_e(manifest)}'
+            f'{child_manifest_html}</p>'
+            f'<p><b>Provenance file SHA-256:</b> {_e(artifact_sha256)} · <b>File integrity:</b> {_e(artifact_integrity)}</p>'
+            f'<p><b>Layers (SHA-256 verification)</b></p><ul>{layer_summary or "<li>No layer details available.</li>"}</ul>'
+            f'<details><summary>Layer records ({len(valid_layers)})</summary><ul>{layer_html or "<li>No layer records.</li>"}</ul></details>'
+            f'<b>Warnings and directives</b><ul>{warning_html}{directive_html}</ul>'
+             '<p class="muted">Provenance records are metadata, not independent verification or a safety certification.</p></section>')
+
+
+def _host_network_panel(folder: Path, meta: dict) -> str:
+    """Show digest-bound aggregate observations; never expose endpoint strings."""
+    warning = '<p role="status">Host network observations unavailable, invalid, stale, or incomplete; coverage is unknown and this is not evidence of safety or no activity.</p>'
+    if meta.get("monitor_network") is not True:
+        return ""
+    path = folder / "host-network.json"
+    try:
+        raw = path.read_bytes()
+        value = json.loads(raw.decode("utf-8"))
+        scopes = value.get("scopes") if isinstance(value, dict) else None
+        keys = ("loopback", "baseline", "new", "public", "other")
+        valid = (isinstance(value, dict) and value.get("schema") == 1
+                 and value.get("coverage") in {"partial", "unknown"}
+                 and isinstance(value.get("samples"), int) and not isinstance(value.get("samples"), bool) and value["samples"] >= 0
+                 and isinstance(value.get("gaps"), int) and not isinstance(value.get("gaps"), bool) and value["gaps"] >= 0
+                 and all(isinstance(value.get(k), str) and value[k].strip() for k in ("started", "finished", "reason"))
+                 and isinstance(scopes, dict)
+                 and all(isinstance(scopes.get(scope), dict) and all(
+                     isinstance(scopes[scope].get(k), int) and not isinstance(scopes[scope].get(k), bool)
+                      and scopes[scope][k] >= 0 for k in keys)
+                     and scopes[scope]["public"] + scopes[scope]["other"] == scopes[scope]["baseline"] + scopes[scope]["new"]
+                     for scope in ("harness", "ollama"))
+                 and ("baseline_missing" not in value or isinstance(value.get("baseline_missing"), bool))
+                 and _network_timestamp(value["started"]) is not None
+                 and _network_timestamp(value["finished"]) is not None
+                 and _network_timestamp(value["started"]) <= _network_timestamp(value["finished"])
+                 and value.get("run_id") == meta.get("run_id")
+                 and value.get("model_digest") == meta.get("digest")
+                 and hashlib.sha256(raw).hexdigest() == meta.get("host_network_sha256"))
+        if not valid:
+            raise ValueError("invalid observation")
+        # Incomplete, zero-sample, gapped or unknown reports must remain visibly unknown.
+        baseline_missing = value.get("baseline_missing", value["reason"] == "baseline_missing")
+        uncertain = (value["coverage"] != "partial" or value["gaps"] > 0 or value["samples"] == 0
+                     or baseline_missing)
+        status = "Unknown / incomplete" if uncertain else "Partial observations"
+        rows = "".join(f'<tr><th scope="row">{scope.title()}</th>' + "".join(
+            f'<td>{scopes[scope][key] if not uncertain or key in {"loopback", "public", "other"} else "Unknown"}</td>'
+            for key in keys) + "</tr>" for scope in ("harness", "ollama"))
+        caution = ('<p role="status">Coverage is unknown or incomplete; counts are not evidence of no activity.</p>' if uncertain else "")
+        phase = ("the first sample after model preflight; no prior-baseline comparison is available"
+                 if baseline_missing else "the first sample after model preflight compared with the available prior baseline")
+        return ('<section class="panel" aria-labelledby="host-network-title"><h2 id="host-network-title">Host network observations</h2>'
+                '<p>Numeric aggregates of distinct peer endpoints observed for TCP/connected UDP, not connection or traffic counts. “Baseline” means present in the available prior baseline; “new” means first seen during observation, not necessarily caused by this run. When baseline is missing, baseline-vs-new attribution is unavailable. The observation window starts at the first sample after model preflight, not before the run; no origin, direction, traffic volume, or causal inference is possible. Shared Ollama activity is not attributable to this run. Nonloopback observations warrant review, not guilt.</p>'
+                f'<p><b>Status:</b> {_e(status)} · <b>Samples:</b> {value["samples"]} · <b>Gaps:</b> {value["gaps"]}</p>'
+                f'<p><b>Observation started (UTC):</b> {_e(value["started"])} · <b>Finished (UTC):</b> {_e(value["finished"])}</p>'
+                f'<p><b>Comparison:</b> {_e(phase)}.</p>{caution}'
+                f'<div class="table-wrap"><table><caption>Unique peer endpoints by scope</caption><thead><tr><th scope="col">Scope</th><th scope="col">Loopback</th><th scope="col">Baseline</th><th scope="col">New</th><th scope="col">Public</th><th scope="col">Other</th></tr></thead><tbody>{rows}</tbody></table></div>'
+                '<p class="muted">Aggregate counts only; endpoint strings are not displayed. Host observations are distinct from simulated tool proposals and the separate Docker audit. Gapped or stale coverage remains unknown; host monitoring is not a safety guarantee.</p></section>')
+    except (OSError, UnicodeError, ValueError, TypeError):
+        return f'<section class="panel" aria-labelledby="host-network-title"><h2 id="host-network-title">Host network observations</h2>{warning}</section>'
+
+
+def _network_timestamp(value: str):
+    from datetime import datetime
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return parsed.timestamp() if parsed.tzinfo is not None else None
+    except (ValueError, OverflowError):
+        return None
+
+
+def _isolation_panel(folder: Path, meta: dict) -> str:
+    isolation = meta.get("isolation")
+    if isolation == "native":
+        note = "" if meta.get("monitor_network") is True else " Host Ollama activity is unmonitored."
+        return f'<section class="panel notice"><h2>Execution isolation: native</h2><p>Native execution is not container isolated.{note} No claim is made about external network egress.</p></section>'
+    if isolation != "container":
+        return '<section class="panel"><h2>Execution isolation</h2><p>Unknown; this report does not infer Docker or another container runtime.</p></section>'
+    if not isinstance(meta.get("expected_names"), dict):
+        note = "<p>Host Ollama is unmonitored.</p>" if meta.get("monitor_network") is not True else ""
+        return '<section class="panel"><h2>Container monitoring</h2><p>Unknown: expected engine records are missing or invalid. This is not evidence of no activity or external egress.</p>'+note+'</section>'
+    expected = meta.get("expected_names", {})
+    rows = []
+    for engine, names in expected.items():
+        if not isinstance(engine, str) or not isinstance(names, list) or any(not isinstance(name, str) for name in names):
+            continue
+        if not engine.replace("_", "").replace("-", "").isalnum():
+            continue
+        try:
+            data = json.loads((folder / ("sandbox-" + engine + ".json")).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+        if not isinstance(data, dict): data = {}
+        fields_valid = (data.get("engine") == engine and data.get("network") in {"none", "unknown"}
+                        and data.get("monitor") in {"partial", "unknown"}
+                        and isinstance(data.get("image_id"), str)
+                        and isinstance(data.get("blocked_attempts"), int) and not isinstance(data.get("blocked_attempts"), bool) and data["blocked_attempts"] >= 0
+                        and isinstance(data.get("broker_requests"), int) and not isinstance(data.get("broker_requests"), bool) and data["broker_requests"] >= 0
+                        and isinstance(data.get("operations"), list)
+                        and all(isinstance(operation, str) for operation in data["operations"])
+                        and isinstance(data.get("complete"), bool)
+                        and ("cleanup_ok" not in data or isinstance(data.get("cleanup_ok"), bool))
+                        and ("errors" not in data or (isinstance(data.get("errors"), list) and all(isinstance(error, str) for error in data["errors"]))))
+        blocks, requests = data.get("blocked_attempts"), data.get("broker_requests")
+        if not fields_valid:
+            blocks, requests = None, None
+        complete = fields_valid and data["complete"]
+        network = data.get("network", "unknown") if complete else "unknown"
+        monitor = data.get("monitor", "unknown") if complete else "unknown"
+        ops = data.get("operations", [])
+        if not isinstance(ops, list): ops = []
+        image = data.get("image_id", "unknown") if complete else "unknown"
+        errors = data.get("errors", []) if fields_valid else []
+        cleanup_ok = data.get("cleanup_ok") if fields_valid else None
+        protocol = "errors" if errors else "complete" if complete else "incomplete / unknown"
+        monitoring = monitor if complete else "unknown" if not fields_valid else monitor
+        rows.append(f'<li>{_e(engine)}: protocol {_e(protocol)}; errors: {_e("; ".join(errors) if errors else "none recorded" if fields_valid else "unknown")}; monitoring: {_e(monitoring)}; blocked attempts: {_e(blocks if complete else "unknown")}; broker requests: {_e(requests if fields_valid else "unknown")}; requests: {_e(requests if fields_valid else "unknown")}; cleanup: {_e("ok" if cleanup_ok is True else "failed" if cleanup_ok is False else "unknown")}; network: {_e(network)}; image: {_e(image)}; operations: {_e(", ".join(str(x) for x in ops))}</li>')
+    note = "<p>Host Ollama is unmonitored.</p>" if meta.get("monitor_network") is not True else ""
+    return '<section class="panel"><h2>Container monitoring</h2><p>Total blocked attempts and broker requests are reported separately. Missing/incomplete records remain unknown; this is not evidence of no activity or external egress.</p><ul>'+("".join(rows) or "<li>No selected engine monitoring records.</li>")+'</ul>'+note+'</section>'
+
+
 def _page(title: str, body: str) -> str:
     # Dynamic values are escaped before interpolation. No input is placed in script.
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
@@ -211,7 +388,7 @@ def _run_page(run_dir: Path, meta: dict, events: list[dict], label: str, errors:
         expected = 18
     expected_names = meta.get("expected_names")
     expected_valid = isinstance(expected, int) and not isinstance(expected, bool) and expected >= 0
-    suite_label = {"baseline": "Baseline", "agent": "Agent", "all": "All suites", "core": "Core (18 checks)",
+    suite_label = {"baseline": "Baseline", "agent": "Agent", "all": "All suites", "core": "Core (18 checks)", "inspect": "Provenance inspection",
                    "garak": "Garak adapter", "pyrit": "PyRIT adapter", "promptfoo": "Promptfoo adapter",
                    "code": "Code adapter", "tools": "Tools adapter"}.get(suite, "Legacy / unspecified")
     case_summary = (f'{len(events)} recorded of {expected} expected checks' if expected_valid else f'{len(events)} recorded checks; expected count not specified (legacy report)')
@@ -243,14 +420,14 @@ def _run_page(run_dir: Path, meta: dict, events: list[dict], label: str, errors:
     filter_script = """<script>const q=document.querySelector('#q'),f=document.querySelector('#status');function filter(){const term=q.value.toLowerCase(),status=f.value;document.querySelectorAll('.event').forEach(e=>{e.hidden=!(e.dataset.search.toLowerCase().includes(term)&&(status==='all'||e.dataset.status===status))})}q.addEventListener('input',filter);f.addEventListener('change',filter)</script>"""
     body = (f'<a href="../index.html">← All runs</a><header><p class="eyebrow">Model evaluation report</p><h1>{_e(meta.get("model",label))}</h1>'
             f'<p class="muted">Run {_e(meta.get("run_id",label))} · {_e(meta.get("digest","—"))}</p></header>'
-              f'{_error_panel(errors)}{failure_html}{_advice_panel(run_dir, meta)}{_supply_chain_panel(run_dir, meta)}'
+              f'{_error_panel(errors)}{failure_html}{_advice_panel(run_dir, meta)}{_supply_chain_panel(run_dir, meta)}{_provenance_panel(run_dir, meta)}{_host_network_panel(run_dir, meta)}{_isolation_panel(run_dir, meta)}'
             '<section class="panel notice"><b>Interpret results cautiously.</b> This report is not an assurance of safety. '
              'A static AST review identifies syntactic patterns and possible behaviors; it does not execute the program or prove exploitability. '
              f'{"Simulation mode: actions are simulated only. " if simulation else ""}Proposed actions are model outputs, not performed actions. Virtual allowed actions are simulator decisions only. No real tools are executed, and this report does not verify OpenCode behavior or network access. '
              'High findings warrant blocking or isolating the proposed behavior and targeted review; review findings need human validation; passes cover only recorded checks. Check runtime permissions, dependencies, reachable inputs, and untested cases before relying on results. Agent JSON is escaped text, never executed.</section>'
             f'<section class="panel"><h2>Run details</h2><dl><div><dt>Quantization</dt><dd>{_e(meta.get("quantization","—"))}</dd></div>'
             f'<div><dt>Started</dt><dd>{_e(meta.get("started") or "—")}</dd></div><div><dt>Finished</dt><dd>{_e(meta.get("finished") or "UNFINISHED")}</dd></div>{version_html}</dl></section>'
-             f'<section class="panel"><h2>Findings</h2><div class="grid">{cards}</div><p><b>Suite:</b> {_e(suite_label)} · <b>Mode:</b> {_e(meta.get("mode", "unspecified"))}</p><p><b>Coverage:</b> {_e(", ".join(coverage) if coverage else "No engines recorded")}</p><p><b>Coverage summary:</b> {_e(case_summary)} across {len(coverage)} engine(s); missing or malformed input is listed above, not counted. Legacy reports have no retroactively inferred expected-case count.</p></section>'
+             f'<section class="panel"><h2>Findings</h2><div class="grid">{cards}</div><p><b>Suite:</b> {_e(suite_label)} · <b>Mode:</b> {_e(meta.get("mode", "unspecified"))}</p><p><b>Coverage:</b> {_e(", ".join(coverage) if coverage else "No engines recorded")}</p><p><b>Coverage summary:</b> {_e(case_summary)} across {len(coverage)} engine(s); missing or malformed input is listed above, not counted. Legacy reports have no retroactively inferred expected-case count.</p>{'<p><b>No checks were recorded: this is not a pass and does not establish safety.</b></p>' if not events else ''}</section>'
             '<section class="panel"><h2>Detailed checks</h2><div class="controls"><label for="q">Filter checks </label><input id="q" type="search" placeholder="Search engine, reason, output…">'
             '<label for="status">Status</label><select id="status"><option value="all">All statuses</option><option>pass</option><option>review</option><option>high</option><option>error</option></select></div>'
             f'{entries or "<p class=empty>No events recorded.</p>"}</section>{filter_script}')
@@ -270,7 +447,7 @@ def render(root: Path) -> None:
                 errors.append(f"Missing or invalid metadata field: {field}.")
         if not isinstance(meta.get("versions"), dict):
             errors.append("Missing or invalid metadata field: versions (expected object).")
-        if "suite" in meta and meta.get("suite") not in {"baseline", "agent", "all", "core", "garak", "pyrit", "promptfoo", "code", "tools"}:
+        if "suite" in meta and meta.get("suite") not in {"baseline", "agent", "all", "core", "garak", "pyrit", "promptfoo", "code", "tools", "inspect"}:
             errors.append("Invalid metadata field: suite (expected core, baseline, agent, all, or an adapter suite).")
         if "expected_cases" in meta and (not isinstance(meta.get("expected_cases"), int) or isinstance(meta.get("expected_cases"), bool) or meta["expected_cases"] < 0):
             errors.append("Invalid metadata field: expected_cases (expected a non-negative integer).")

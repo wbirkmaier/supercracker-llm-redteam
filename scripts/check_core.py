@@ -15,11 +15,14 @@ CORE_FILES = (
     "supercracker/agent_run.py", "supercracker/agent_policy.py", "supercracker/dashboard.py",
     "supercracker/advisory.py", "supercracker/inventory.py", "supercracker/code_run.py",
     "supercracker/tools_run.py",
+    "supercracker/guest.py", "supercracker/provenance.py", "supercracker/sandbox.py",
+    "supercracker/host_monitor.py", "supercracker/socket_probe.py",
 )
 # Local modules used directly or lazily by the core entrypoints.
 ALLOWED_LOCAL = frozenset({
     "cli", "worker", "common", "agent_run", "agent_policy", "dashboard", "advisory",
     "inventory", "code_run", "tools_run",
+    "guest", "provenance", "sandbox", "host_monitor", "socket_probe",
 })
 # Worker can lazily load only these optional, non-core engines.
 WORKER_OPTIONAL = frozenset({"garak_run", "pyrit_run", "promptfoo_run"})

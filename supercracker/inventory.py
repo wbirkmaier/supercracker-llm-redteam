@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
+import subprocess
 
 ENGINES = ("garak", "pyrit", "promptfoo", "code", "tools", "agent")
 EXPECTED = {"garak": "0.18.0", "pyrit": "1.2.1"}
@@ -13,6 +15,9 @@ CORE_HASHES = (
     "supercracker/__init__.py", "supercracker/cli.py", "supercracker/common.py",
     "supercracker/worker.py", "supercracker/inventory.py", "supercracker/dashboard.py",
     "supercracker/advisory.py",
+    "supercracker/provenance.py", "supercracker/guest.py", "supercracker/sandbox.py",
+    "supercracker/host_monitor.py", "supercracker/socket_probe.py",
+    "Dockerfile", ".dockerignore", "scripts/build_container.py",
 )
 ADAPTER_HASHES = {
     "garak": ("supercracker/garak_run.py", "adapters/garak/pyproject.toml", "adapters/garak/uv.lock"),
@@ -21,6 +26,63 @@ ADAPTER_HASHES = {
     "code": ("supercracker/code_run.py",), "tools": ("supercracker/tools_run.py",),
     "agent": ("supercracker/agent_run.py", "supercracker/agent_policy.py"),
 }
+
+CORE_IMAGE_FILES = (
+    "supercracker/__init__.py", "supercracker/common.py", "supercracker/agent_policy.py",
+    "supercracker/agent_run.py", "supercracker/tools_run.py", "supercracker/code_run.py",
+    "supercracker/guest.py", "Dockerfile", ".dockerignore",
+)
+
+
+def source_digest(root: Path, files=CORE_IMAGE_FILES) -> str:
+    """Hash exact build inputs as sorted relative-path/content NUL-delimited bytes."""
+    root = Path(root)
+    digest = hashlib.sha256()
+    for relative in sorted(files):
+        path = root / relative
+        if not _inside(root, path) or not path.is_file():
+            raise ValueError(f"missing or unsafe source input: {relative}")
+        digest.update(relative.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def local_docker_host() -> str:
+    """Return the verified local Unix Docker endpoint, rejecting remote/conflicting config."""
+    try:
+        context_name = os.environ.get("DOCKER_CONTEXT")
+        if not context_name:
+            shown = subprocess.run(["docker", "context", "show"], check=False,
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL, text=True)
+            if shown.returncode:
+                raise ValueError("cannot determine Docker context")
+            context_name = shown.stdout.strip()
+        if not context_name or context_name.startswith("-"):
+            raise ValueError("invalid Docker context")
+        inspected = subprocess.run(
+            ["docker", "context", "inspect", context_name, "--format",
+             '{{(index .Endpoints "docker").Host}}'], check=False,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+        )
+        if inspected.returncode:
+            raise ValueError("cannot inspect selected Docker context")
+        endpoint = inspected.stdout.strip()
+        if not endpoint.startswith("unix://"):
+            raise ValueError("Docker context must use a local Unix socket")
+        socket_path = endpoint.removeprefix("unix://")
+        approved = {"/var/run/docker.sock", "/run/docker.sock",
+                    str(Path.home() / ".docker/run/docker.sock")}
+        if socket_path not in approved:
+            raise ValueError("Docker socket is not an approved local endpoint")
+        configured = os.environ.get("DOCKER_HOST", "")
+        if configured and configured != endpoint:
+            raise ValueError("DOCKER_HOST conflicts with selected context endpoint")
+        return endpoint
+    except OSError as exc:
+        raise ValueError("cannot verify local Docker endpoint") from exc
 
 
 def _inside(root: Path, path: Path) -> bool:
