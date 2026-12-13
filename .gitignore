@@ -1,0 +1,25 @@
+.venv*/
+node_modules/
+reports/
+__pycache__/
+.cache/
+.node/
+.hf-offline/
+.env
+.env.*
+!.env.example
+*.env
+/RESULTS.md
+# Local supervisor records contain private run references and session history.
+/AGENT_STATE.md
+/AGENTS.md
+/PROJECT_STATE.md
+/PROJECT_STATUS.md
+/BLOCKERS.md
+/BETA_READINESS.md
+/icm/
+.DS_Store
+results/
+personal-reports/
+*.log
+*.jsonl

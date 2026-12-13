@@ -1,0 +1,8 @@
+{
+  "name": "supercracker-llm-redteam",
+  "private": true,
+  "version": "1.0.0",
+  "devDependencies": {
+    "promptfoo": "0.116.1"
+  }
+}
