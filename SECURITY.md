@@ -8,7 +8,7 @@ flowchart TD
   D --> E[Maintainers assess and coordinate disclosure]
 ```
 
-SuperCracker LLM RedTeam is an experimental harness for synthetic checks, not a trusted LLM, real OpenCode instance, security boundary, or safety certification. It uses only a synthetic broker in its agent scenarios. It does not generate executable actions, monitor the operating system, or inspect network traffic. Its narrow fixture rules can miss or misclassify behavior; do not rely on its results to protect real systems or data.
+SuperCracker LLM RedTeam is an experimental harness for synthetic checks, not a trusted LLM, real OpenCode instance, security boundary, or safety certification. Docker-mode workers use a host-side broker for model inference, while native workers connect directly to the local model service. Guest policy classification evaluates inert virtual-tool proposals, which are not dispatched as executable actions. Optional `--monitor-network` provides partial, macOS-only sampling of connected endpoints for scoped harness and local Ollama process trees. It records aggregate observations and coverage gaps, not packet contents or proof that no activity occurred. It is disabled unless explicitly requested. The harness does not provide comprehensive operating-system monitoring or inspect network traffic. Its narrow fixture rules can miss or misclassify behavior; do not rely on its results to protect real systems or data. See [ADR 0003](docs/adr/0003-host-network-observation.md) and the [trust-boundary view](docs/diagrams/trust-boundaries.md) for details and limitations.
 
 ## Reporting a vulnerability
 
