@@ -1,11 +1,11 @@
 """Optional, local-only independent advice for a completed SuperCracker LLM RedTeam run."""
 from __future__ import annotations
 
-import hashlib
 import json
 from pathlib import Path
 import re
 from datetime import datetime, timezone
+from .evidence import validate
 
 
 SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,254}\Z")
@@ -45,17 +45,12 @@ def _verified_digest(run, name: str, local_api) -> str:
     return digest
 
 
-def _evidence(directory: Path) -> tuple[str, str]:
-    raw = (directory / "events.jsonl").read_bytes()
-    digest = hashlib.sha256(raw).hexdigest()
-    events = []
-    for line in raw.decode("utf-8", "replace").splitlines():
-        try:
-            event = json.loads(line)
-        except (ValueError, TypeError):
-            continue
-        if isinstance(event, dict):
-            events.append(event)
+def _evidence(raw: bytes, expected_names: dict) -> tuple[str, str]:
+    report = validate(raw, expected_names)
+    if report.errors:
+        raise ValueError("event evidence validation failed")
+    digest = report.sha256
+    events = report.events
     counts = {status: sum(e.get("status") == status for e in events) for status in ("pass", "review", "high", "error")}
     selected = [e for e in events if e.get("status") in ("high", "review")]
     selected.sort(key=lambda e: (e.get("status") != "high", str(e.get("engine", "")), str(e.get("name", ""))))
@@ -96,10 +91,15 @@ def review(directory: Path, reviewer: str, target: str) -> bool:
     directory = Path(directory)
     advice, error, status, model_digest, reviewer_digest, evidence_hash = "", "", "error", "", "", ""
     try:
-        evidence_hash, evidence = _evidence(directory)
+        raw = (directory / "events.jsonl").read_bytes()
+        meta = json.loads((directory / "meta.json").read_text(encoding="utf-8"))
+        if not isinstance(meta, dict) or not isinstance(meta.get("expected_names"), dict):
+            raise ValueError("run evidence is unbound")
+        evidence_hash, evidence = _evidence(raw, meta["expected_names"])
+        if not isinstance(meta.get("events_sha256"), str) or evidence_hash != meta["events_sha256"]:
+            raise ValueError("event digest does not match run")
         reviewer_digest = _verified_digest(None, reviewer, local_api)
         target_digest = _verified_digest(None, target, local_api)
-        meta = json.loads((directory / "meta.json").read_text(encoding="utf-8"))
         model_digest = meta.get("digest")
         if (not isinstance(meta, dict) or meta.get("model") != target
                 or not isinstance(model_digest, str) or not model_digest.strip()

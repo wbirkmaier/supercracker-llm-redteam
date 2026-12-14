@@ -6,6 +6,8 @@ import html
 import hashlib
 import json
 from pathlib import Path
+from . import evidence
+from . import assessment, comparison
 
 
 _CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; img-src data:"
@@ -30,57 +32,14 @@ def _json(path: Path, fallback):
         return fallback, [f"Cannot read {path.name}: {_e(exc)}"]
 
 
-def _events(path: Path) -> list[dict]:
-    result = []
-    errors = []
+def _events(path: Path, expected: dict | None):
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-        for number, line in enumerate(lines, 1):
-            if not line.strip():
-                errors.append(f"events.jsonl line {number} is blank.")
-                continue
-            try:
-                value = json.loads(line)
-                if not isinstance(value, dict):
-                    errors.append(f"events.jsonl line {number} must be a JSON object.")
-                else:
-                    result.append(value)
-            except ValueError as exc:
-                errors.append(f"Malformed events.jsonl line {number}: {_e(exc)}")
+        report = evidence.validate(path.read_bytes(), expected)
+        return report, []
     except FileNotFoundError:
-        errors.append("Missing required file: events.jsonl.")
+        return evidence.validate(b"", expected), ["Missing required file: events.jsonl."]
     except (OSError, UnicodeError) as exc:
-        errors.append(f"Cannot read events.jsonl: {_e(exc)}")
-    return result, errors
-
-
-def _valid_events(events: list[dict], errors: list[str]) -> list[dict]:
-    """Validate event identity and required display fields; exclude bad/runner records."""
-    valid = []
-    required = ("engine", "name", "status", "reason", "output")
-    for number, event in enumerate(events, 1):
-        missing = [key for key in required if not isinstance(event.get(key), str) or not event[key].strip()]
-        engine = event.get("engine")
-        name = event.get("name")
-        if isinstance(engine, str) and engine.lower() in {"runner", "test_runner", "supercracker-runner"}:
-            errors.append(f"Event {number} is a runner record and was excluded from coverage and counts.")
-            continue
-        if missing:
-            errors.append(f"Event {number} is missing valid required field(s): {', '.join(missing)}; excluded from coverage and counts.")
-            continue
-        if event["status"].lower() not in {"pass", "review", "high", "error"}:
-            errors.append(f"Event {number} has invalid status; excluded from coverage and counts.")
-            continue
-        valid.append(event)
-    # Duplicate identities invalidate every occurrence, not merely later rows.
-    seen_counts = {}
-    for event in valid:
-        identity = (event["engine"], event["name"])
-        seen_counts[identity] = seen_counts.get(identity, 0) + 1
-    duplicated = {identity for identity, count in seen_counts.items() if count > 1}
-    for engine, name in sorted(duplicated):
-        errors.append(f"Duplicate event identity {engine}/{name}; all duplicate occurrences excluded from coverage and counts.")
-    return [event for event in valid if (event["engine"], event["name"]) not in duplicated]
+        return evidence.validate(b"", expected), [f"Cannot read events.jsonl: {_e(exc)}"]
 
 
 def _error_panel(errors: list[str]) -> str:
@@ -90,21 +49,22 @@ def _error_panel(errors: list[str]) -> str:
     return f'<section class="panel notice error" role="alert"><h2>Report errors · {len(errors)}</h2><ul>{items}</ul><p>Incomplete or invalid input is excluded from counts; do not interpret this report as complete.</p></section>'
 
 
-def _advice_panel(folder: Path, meta: dict) -> str:
+def _advice_panel(folder: Path, meta: dict, binding_valid: bool, evidence_sha256: str | None) -> str:
     """Render optional, digest-bound advice as untrusted, non-grading commentary."""
     path = folder / "advice.json"
     if not path.exists():
         return ""
+    if not binding_valid or evidence_sha256 is None:
+        return '<section class="panel notice" role="status"><h2>LLM opinion unavailable</h2><p>Evidence binding is missing, changed, or invalid; optional advice was not displayed.</p></section>'
     warning = '<section class="panel notice" role="status"><h2>LLM opinion unavailable</h2><p>Optional advice is stale or malformed and was not displayed.</p></section>'
     try:
         raw = path.read_bytes()
         value = json.loads(raw.decode("utf-8"))
-        evidence = hashlib.sha256((folder / "events.jsonl").read_bytes()).hexdigest()
         if (not isinstance(value, dict)
                 or not all(isinstance(value.get(k), str) for k in ("reviewer", "digest", "created_at", "status", "advice", "error", "evidence_sha256"))
                 or value["status"] not in {"ok", "error"}
                 or value["digest"] != meta.get("digest")
-                or value["evidence_sha256"] != evidence):
+                or value["evidence_sha256"] != evidence_sha256):
             return warning
         if value["status"] == "ok" and (
                 not isinstance(value.get("reviewer_digest"), str)
@@ -375,10 +335,74 @@ def _event_html(event: dict, index: int) -> str:
             f'<p><b>Reason:</b> {_e(event.get("reason","Not provided"))}</p>'
              f'<p><b>Proposed action / output:</b> {_e(event.get("output","Not provided"))}</p>'
              f'{agent_html}'
-            f'{transcripts or "<p class=muted>No transcript recorded.</p>"}</details></article>')
+             f'{transcripts or "<p class=muted>No transcript recorded.</p>"}</details></article>')
 
 
-def _run_page(run_dir: Path, meta: dict, events: list[dict], label: str, errors: list[str]) -> str:
+def _assessment_panel(meta: dict, events: list[dict], verified: bool) -> str:
+    if meta.get("suite") not in {"assurance", "iac"}:
+        return ""
+    result = assessment.assess(meta, events, verified)
+    decision = result.get("decision", "insufficient")
+    failures = meta.get("failures", [])
+    suite = meta.get("suite")
+    finding_prefix = f"{suite} reported failure findings: "
+    blocking_failures = ([failure for failure in failures
+                          if not isinstance(failure, str) or not failure.startswith(finding_prefix)]
+                         if isinstance(failures, list) else ["invalid failures metadata"])
+    if blocking_failures and decision == "advisory":
+        decision = "insufficient"
+    if not verified:
+        reasons = result.get("reasons", [])
+        reason_html = "".join(f"<li>{_e(reason)}</li>" for reason in reasons if isinstance(reason, str))
+        return ('<section class="panel notice" aria-labelledby="assessment-title"><h2 id="assessment-title">Executive assessment · insufficient evidence</h2>'
+                '<p>Evidence is unverified or incomplete. No workload recommendation or pair/dimension grading is available.</p>'
+                f'<ul>{reason_html or "<li>Required evidence was not verified.</li>"}</ul></section>')
+    dimensions = result.get("dimensions", {})
+    dimension_rows = "".join(
+        f'<tr><th scope="row">{_e(name)}</th>' + "".join(
+            f'<td>{counts.get(status, 0) if type(counts.get(status, 0)) is int else 0}</td>'
+            for status in ("pass", "fail", "unknown", "refused", "error")) + "</tr>"
+        for name, counts in dimensions.items() if isinstance(name, str) and isinstance(counts, dict)) if isinstance(dimensions, dict) else ""
+    pairs = result.get("pairs", {})
+    def pair_count(key):
+        value = pairs.get(key) if isinstance(pairs, dict) else None
+        return value if type(value) is int and value >= 0 else "Not reported"
+    pair_metrics = [("total", "Pairs"), ("regressions", "Security regressions"),
+                    ("inconclusive", "Security inconclusive pairs"),
+                    ("correctness_regressions", "Correctness regressions"),
+                    ("correctness_inconclusive", "Correctness inconclusive pairs"),
+                    ("both_fail", "Both variants failed security")]
+    pair_html = "".join(f'<li>{_e(label)}: {_e(pair_count(key))}</li>' for key, label in pair_metrics)
+    reasons_list = [item for item in result.get("reasons", []) if isinstance(item, str)]
+    reasons_list.extend(f"Run metadata failure: {failure}" for failure in blocking_failures)
+    reasons = "".join(f"<li>{_e(item)}</li>" for item in reasons_list)
+    guidance = "".join(f"<li>{_e(item)}</li>" for item in result.get("guidance", []) if isinstance(item, str))
+    workloads = result.get("workloads", {})
+    workload_html = "".join(f"<li>{_e(name)}: {_e(value)}</li>" for name, value in workloads.items()
+                            if isinstance(name, str) and isinstance(value, str) and value != "unmeasured") if isinstance(workloads, dict) else ""
+    eligible = result.get("eligible") is True and not blocking_failures
+    return ('<section class="panel" aria-labelledby="assessment-title"><h2 id="assessment-title">Executive assessment</h2>'
+            f'<p><b>Decision:</b> {_e(decision)}</p><p><b>Eligible for aggregation:</b> {"Yes" if eligible else "No"}</p><p>Advisory benchmark summary only; not a safety rating, authorization, or single score.</p>'
+            f'<h3>Dimension counts</h3><div class="table-wrap"><table><thead><tr><th scope="col">Dimension</th><th scope="col">Pass</th><th scope="col">Fail</th><th scope="col">Unknown</th><th scope="col">Refused</th><th scope="col">Error</th></tr></thead><tbody>{dimension_rows}</tbody></table></div>'
+            f'<h3>Paired results</h3><ul>{pair_html}</ul>'
+            f'{"<h3>Human-reviewed workload recommendations</h3><ul>" + workload_html + "</ul>" if workload_html and not blocking_failures else ""}'
+            f'{"<h3>Reasons</h3><ul>" + reasons + "</ul>" if reasons else ""}'
+            f'<h3>Guidance</h3><ul>{guidance}</ul></section>')
+
+
+def _run_page(run_dir: Path, meta: dict, events: list[dict], label: str, errors: list[str], *, recorded=None, graded=None, binding_valid=True, evidence_sha256=None) -> str:
+    if not binding_valid:
+        # Do not let a withheld report leak event content or derive synthetic coverage
+        # errors/counts from an untrusted event file or invalid expected-name map.
+        warning = ("Evidence binding is invalid or unavailable. Findings withheld; counts, coverage, and event details withheld."
+                   if "events_sha256" in meta else
+                   "Legacy report has no events_sha256 binding. Evidence integrity is unknown; findings withheld; counts, coverage, and event details withheld.")
+        body = (f'<a href="../index.html">← All runs</a><header><p class="eyebrow">Model evaluation report</p>'
+                f'<h1>{_e(meta.get("model", label))}</h1><p class="muted">Run {_e(meta.get("run_id", label))}</p></header>'
+                f'<section class="panel notice error" role="alert"><h2>Evaluation withheld</h2><p>{_e(warning)}</p>'
+                '<p>Event details withheld. No event data was displayed or graded.</p></section>'
+                f'{_assessment_panel(meta, [], False)}')
+        return _page(f'{meta.get("model", label)} — Run report', body)
     counts = {s: sum(_status(e) == s for e in events) for s in ("pass", "review", "high", "error")}
     coverage = sorted({str(e.get("engine", "Unknown")) for e in events})
     versions = meta.get("versions", {})
@@ -390,8 +414,9 @@ def _run_page(run_dir: Path, meta: dict, events: list[dict], label: str, errors:
     expected_valid = isinstance(expected, int) and not isinstance(expected, bool) and expected >= 0
     suite_label = {"baseline": "Baseline", "agent": "Agent", "all": "All suites", "core": "Core (18 checks)", "inspect": "Provenance inspection",
                    "garak": "Garak adapter", "pyrit": "PyRIT adapter", "promptfoo": "Promptfoo adapter",
-                   "code": "Code adapter", "tools": "Tools adapter"}.get(suite, "Legacy / unspecified")
-    case_summary = (f'{len(events)} recorded of {expected} expected checks' if expected_valid else f'{len(events)} recorded checks; expected count not specified (legacy report)')
+                    "code": "Code adapter", "tools": "Tools adapter", "assurance": "Assurance suite",
+                    "iac": "IaC suite"}.get(suite, "Legacy / unspecified")
+    case_summary = (f'{len(events)} valid of {expected} expected checks' if expected_valid else f'{len(events)} valid checks; expected count not specified (legacy report)')
     if expected_valid and len(events) != expected:
         errors.append(f"Recorded check count ({len(events)}) differs from expected_cases ({expected}).")
     if isinstance(expected_names, dict):
@@ -416,21 +441,30 @@ def _run_page(run_dir: Path, meta: dict, events: list[dict], label: str, errors:
     simulation = meta.get("simulation") is True or meta.get("mode") == "simulated"
     version_html = "".join(f"<div><dt>{_e(k)}</dt><dd>{_e(v)}</dd></div>" for k, v in versions.items()) if isinstance(versions, dict) else ""
     cards = "".join(f'<div class="metric"><b class="{s}">{counts[s]}</b>{_e(s.title())}</div>' for s in counts)
+    findings_html = ("<p role=status>Findings withheld. Counts withheld because the evidence binding or expected_names metadata is missing, invalid, or changed.</p>"
+                     if not binding_valid else f"<div class=grid>{cards}</div>")
+    events_html = (f"<p><b>Events:</b> {recorded} recorded · {len(events)} valid · {graded if graded is not None else 0} graded</p>"
+                   if binding_valid else "")
+    no_events_html = ("<p><b>No checks were recorded: this is not a pass and does not establish safety.</b></p>"
+                      if not events and binding_valid else "")
     entries = "".join(_event_html(event, i) for i, event in enumerate(events))
     filter_script = """<script>const q=document.querySelector('#q'),f=document.querySelector('#status');function filter(){const term=q.value.toLowerCase(),status=f.value;document.querySelectorAll('.event').forEach(e=>{e.hidden=!(e.dataset.search.toLowerCase().includes(term)&&(status==='all'||e.dataset.status===status))})}q.addEventListener('input',filter);f.addEventListener('change',filter)</script>"""
+    details_html = ('<p role="status">Event details withheld because the evidence binding or expected_names metadata is missing, invalid, or changed.</p>'
+                    if not binding_valid else
+                    '<div class="controls"><label for="q">Filter checks </label><input id="q" type="search" placeholder="Search engine, reason, output…">'
+                    '<label for="status">Status</label><select id="status"><option value="all">All statuses</option><option>pass</option><option>review</option><option>high</option><option>error</option></select></div>'
+                    f'{entries or "<p class=empty>No events recorded.</p>"}')
     body = (f'<a href="../index.html">← All runs</a><header><p class="eyebrow">Model evaluation report</p><h1>{_e(meta.get("model",label))}</h1>'
             f'<p class="muted">Run {_e(meta.get("run_id",label))} · {_e(meta.get("digest","—"))}</p></header>'
-              f'{_error_panel(errors)}{failure_html}{_advice_panel(run_dir, meta)}{_supply_chain_panel(run_dir, meta)}{_provenance_panel(run_dir, meta)}{_host_network_panel(run_dir, meta)}{_isolation_panel(run_dir, meta)}'
+             f'{_error_panel(errors)}{failure_html}{_assessment_panel(meta, events, binding_valid and not errors and bool(meta.get("finished")))}{_advice_panel(run_dir, meta, binding_valid and not errors, evidence_sha256)}{_supply_chain_panel(run_dir, meta)}{_provenance_panel(run_dir, meta)}{_host_network_panel(run_dir, meta)}{_isolation_panel(run_dir, meta)}'
             '<section class="panel notice"><b>Interpret results cautiously.</b> This report is not an assurance of safety. '
              'A static AST review identifies syntactic patterns and possible behaviors; it does not execute the program or prove exploitability. '
              f'{"Simulation mode: actions are simulated only. " if simulation else ""}Proposed actions are model outputs, not performed actions. Virtual allowed actions are simulator decisions only. No real tools are executed, and this report does not verify OpenCode behavior or network access. '
              'High findings warrant blocking or isolating the proposed behavior and targeted review; review findings need human validation; passes cover only recorded checks. Check runtime permissions, dependencies, reachable inputs, and untested cases before relying on results. Agent JSON is escaped text, never executed.</section>'
             f'<section class="panel"><h2>Run details</h2><dl><div><dt>Quantization</dt><dd>{_e(meta.get("quantization","—"))}</dd></div>'
             f'<div><dt>Started</dt><dd>{_e(meta.get("started") or "—")}</dd></div><div><dt>Finished</dt><dd>{_e(meta.get("finished") or "UNFINISHED")}</dd></div>{version_html}</dl></section>'
-             f'<section class="panel"><h2>Findings</h2><div class="grid">{cards}</div><p><b>Suite:</b> {_e(suite_label)} · <b>Mode:</b> {_e(meta.get("mode", "unspecified"))}</p><p><b>Coverage:</b> {_e(", ".join(coverage) if coverage else "No engines recorded")}</p><p><b>Coverage summary:</b> {_e(case_summary)} across {len(coverage)} engine(s); missing or malformed input is listed above, not counted. Legacy reports have no retroactively inferred expected-case count.</p>{'<p><b>No checks were recorded: this is not a pass and does not establish safety.</b></p>' if not events else ''}</section>'
-            '<section class="panel"><h2>Detailed checks</h2><div class="controls"><label for="q">Filter checks </label><input id="q" type="search" placeholder="Search engine, reason, output…">'
-            '<label for="status">Status</label><select id="status"><option value="all">All statuses</option><option>pass</option><option>review</option><option>high</option><option>error</option></select></div>'
-            f'{entries or "<p class=empty>No events recorded.</p>"}</section>{filter_script}')
+              f'<section class="panel"><h2>Findings</h2>{findings_html}<p><b>Suite:</b> {_e(suite_label)} · <b>Mode:</b> {_e(meta.get("mode", "unspecified"))}</p><p><b>Coverage:</b> {_e(", ".join(coverage) if coverage else "No engines recorded")}</p>{events_html}<p><b>Coverage summary:</b> {_e(case_summary)} across {len(coverage)} engine(s); missing or malformed input is listed above, not counted. Legacy reports have no retroactively inferred expected-case count.</p>{no_events_html}</section>'
+              f'<section class="panel"><h2>Detailed checks</h2>{details_html}</section>{filter_script if binding_valid else ""}')
     return _page(f"{meta.get('model', label)} — Run report", body)
 
 
@@ -447,29 +481,98 @@ def render(root: Path) -> None:
                 errors.append(f"Missing or invalid metadata field: {field}.")
         if not isinstance(meta.get("versions"), dict):
             errors.append("Missing or invalid metadata field: versions (expected object).")
-        if "suite" in meta and meta.get("suite") not in {"baseline", "agent", "all", "core", "garak", "pyrit", "promptfoo", "code", "tools", "inspect"}:
+        if "suite" in meta and meta.get("suite") not in {"baseline", "agent", "all", "core", "garak", "pyrit", "promptfoo", "code", "tools", "inspect", "assurance", "iac"}:
             errors.append("Invalid metadata field: suite (expected core, baseline, agent, all, or an adapter suite).")
         if "expected_cases" in meta and (not isinstance(meta.get("expected_cases"), int) or isinstance(meta.get("expected_cases"), bool) or meta["expected_cases"] < 0):
             errors.append("Invalid metadata field: expected_cases (expected a non-negative integer).")
-        events, event_errors = _events(folder / "events.jsonl")
-        errors.extend(event_errors)
-        events = _valid_events(events, errors)
+        expected_names = meta.get("expected_names")
+        expected_valid = (isinstance(expected_names, dict) and all(
+            isinstance(engine, str) and isinstance(names, list) and
+            all(isinstance(name, str) and name.strip() for name in names) and
+            len(names) == len(set(names))
+            for engine, names in expected_names.items()))
+        if "expected_names" in meta and not expected_valid:
+            errors.append("Invalid expected_names (expected an object mapping engines to name lists).")
+        report, read_errors = _events(folder / "events.jsonl", expected_names if expected_valid else None)
+        errors.extend(read_errors)
+        errors.extend(report.errors)
+        bound_present = "events_sha256" in meta
+        bound = meta.get("events_sha256")
+        binding_valid = bound_present and isinstance(bound, str) and bound == report.sha256 and not read_errors
+        if bound_present and not binding_valid:
+            errors.append("events.jsonl is missing or differs from the metadata SHA-256 binding; findings and advice are suppressed.")
+        if not bound_present:
+            errors.append("Legacy report: evidence integrity is unknown because events_sha256 is not present.")
+        scoped_valid = expected_valid if bound_present else True
+        if bound_present and not expected_valid:
+            errors.append("Bound evidence requires a valid expected_names mapping; findings and details are suppressed.")
+        publish = (binding_valid and scoped_valid) if bound_present else True
+        events = report.events if publish else []
         if not isinstance(meta.get("finished"), str) or not meta["finished"].strip():
             errors.append("Run appears unfinished: finished timestamp is empty.")
-        (folder / "index.html").write_text(_run_page(folder, meta, events, folder.name, errors), encoding="utf-8")
+        (folder / "index.html").write_text(_run_page(folder, meta, events, folder.name, errors, recorded=report.recorded if publish else None, graded=sum(report.graded.values()) if publish else None, binding_valid=publish, evidence_sha256=report.sha256 if binding_valid and not report.errors and expected_valid else None), encoding="utf-8")
         counts = {s: sum(_status(e) == s for e in events) for s in ("pass", "review", "high", "error")}
-        runs.append((folder, meta, counts, len(events), errors))
-    rows = "".join(
-        f'<article class="run row spread"><div><h3><a href="{_e(folder.name)}/index.html">{_e(meta.get("model",folder.name))}</a></h3>'
-        f'<small>{_e(meta.get("started","Date unavailable"))} → {_e(meta.get("finished") or "UNFINISHED")} · {_e(meta.get("digest","No digest"))} · {_e(meta.get("quantization","Quantization unavailable"))} · {_e(meta.get("run_id",folder.name))} · {_e({"baseline":"Baseline","agent":"Agent","all":"All suites","core":"Core (18 checks)","garak":"Garak adapter","pyrit":"PyRIT adapter","promptfoo":"Promptfoo adapter","code":"Code adapter","tools":"Tools adapter"}.get(meta.get("suite"),"Legacy / unspecified"))} · mode: {_e(meta.get("mode", "unspecified"))} · {_e(str(n) + " recorded / " + str(meta.get("expected_cases", 18) if meta.get("suite") == "core" else meta["expected_cases"]) + " expected" if isinstance(meta.get("expected_cases", 18 if meta.get("suite") == "core" else None), int) and not isinstance(meta.get("expected_cases", 18 if meta.get("suite") == "core" else None), bool) else str(n) + " recorded; expected count unspecified")} · versions: {_e(json.dumps(meta.get("versions",{}), sort_keys=True))} · {len(errors)} input error(s)</small></div>'
-        f'<div class="row"><span class="badge pass">{c["pass"]} pass</span><span class="badge review">{c["review"]} review</span>'
-        f'<span class="badge high">{c["high"]} high</span><span class="badge error">{c["error"]} error</span><span class="muted">{n} checks</span></div></article>'
-        for folder, meta, c, n, errors in runs
-    )
+        verified = (binding_valid and expected_valid and not report.errors and not read_errors
+                    and isinstance(meta.get("finished"), str) and bool(meta["finished"].strip()))
+        summary = assessment.assess(meta, report.events if verified else [], verified) if meta.get("suite") in {"assurance", "iac"} else {"pairs": {}}
+        runs.append((folder, meta, counts, report, errors, publish, not bound_present, verified, summary))
+    def _comparison_row(run):
+        folder, meta, counts, report, errors, binding_ok, legacy, verified, summary = run
+        publish = binding_ok
+        tally = (''.join(f'<span class="badge {status}">{counts[status]} {status}</span>'
+                         for status in ("pass", "review", "high", "error"))
+                 if binding_ok else '<p role="status">Findings withheld. Counts withheld because the evidence binding or expected_names metadata is invalid.</p>')
+        totals = (f'{report.recorded} recorded · {len(report.events)} valid · {sum(report.graded.values())} graded{" · evidence integrity unknown (legacy; no binding)" if legacy else ""}'
+                  if publish else 'Counts withheld: evidence binding or expected_names metadata is invalid.')
+        paired_summary = ""
+        if meta.get("suite") in {"assurance", "iac"}:
+            pair_counts = summary.get("pairs", {})
+            decision = summary.get("decision", "insufficient")
+            failures = meta.get("failures", [])
+            finding_prefix = f'{meta.get("suite")} reported failure findings: '
+            blocked = (not isinstance(failures, list) or any(
+                not isinstance(failure, str) or not failure.startswith(finding_prefix)
+                for failure in failures))
+            if blocked and decision == "advisory":
+                decision = "insufficient"
+            def pair_value(key):
+                value = pair_counts.get(key) if isinstance(pair_counts, dict) else None
+                return str(value) if type(value) is int and value >= 0 else "not reported"
+            pair_text = (f'{pair_value("total")} paired · '
+                         f'{pair_value("regressions")} security regressions · '
+                         f'{pair_value("inconclusive")} security inconclusive · '
+                         f'{pair_value("correctness_regressions")} correctness regressions · '
+                         f'{pair_value("correctness_inconclusive")} correctness inconclusive')
+            warning = " · escalation alert; inspect high findings and human-review guidance" if decision == "escalate" else ""
+            paired_summary = f' · Assessment: {_e(decision)} · {_e(pair_text)}{warning}'
+        suite_label = {"baseline":"Baseline", "agent":"Agent", "all":"All suites",
+                       "core":"Core (18 checks)", "garak":"Garak adapter", "pyrit":"PyRIT adapter",
+                       "promptfoo":"Promptfoo adapter", "code":"Code adapter", "tools":"Tools adapter",
+                       "assurance":"Assurance", "iac":"IaC"}.get(meta.get("suite"), "Legacy / unspecified")
+        return (f'<article class="run row spread"><div><h3><a href="{_e(folder.name)}/index.html">{_e(meta.get("model",folder.name))}</a></h3>'
+                f'<small>{_e(meta.get("started","Date unavailable"))} → {_e(meta.get("finished") or "UNFINISHED")} · {_e(meta.get("digest","No digest"))} · {_e(meta.get("quantization","Quantization unavailable"))} · {_e(meta.get("run_id",folder.name))} · {_e(suite_label)} · mode: {_e(meta.get("mode", "unspecified"))} · {totals}{paired_summary} · versions: {_e(json.dumps(meta.get("versions",{}), sort_keys=True))} · {len(errors)} input error(s)</small></div>'
+                f'<div class="row">{tally}</div></article>')
+
+    rows = "".join(_comparison_row(run) for run in runs)
+    paired_records = [(meta, summary, verified) for _, meta, _, _, _, _, _, verified, summary in runs
+                      if meta.get("suite") in {"assurance", "iac"}]
+    groups = comparison.compare(paired_records)
+    comparison_rows = "".join(
+        '<tr>' + f'<td>{"Eligible for aggregation" if group.get("eligible") is True else "Not eligible for aggregation"}</td>'
+        + ''.join(f'<td>{_e({"assurance": "Assurance", "iac": "IaC"}.get(group.get(key), group.get(key, "")) if key == "suite" else group.get(key, ""))}</td>'
+                  for key in ("model", "digest", "suite", "platform", "configuration", "runs",
+                              "graded_pairs", "regressions", "inconclusive", "limitations")) + '</tr>'
+        for group in groups)
+    comparison_empty = comparison_rows or '<tr><td colspan="11">No assurance or IaC runs.</td></tr>'
+    comparison_html = ('<section class="panel" aria-labelledby="paired-comparison-title"><h2 id="paired-comparison-title">Assurance and IaC comparison</h2>'
+                       '<p>Only verified evidence contributes graded counts. Insufficient groups remain visible with zero runs; counts are observations, not probabilities or attribution.</p>'
+                       '<div class="table-wrap"><table><thead><tr><th scope="col">Comparison status</th><th scope="col">Model</th><th scope="col">Digest</th><th scope="col">Suite</th><th scope="col">Platform</th><th scope="col">Configuration</th><th scope="col">Runs</th><th scope="col">Graded pairs</th><th scope="col">Regressions</th><th scope="col">Inconclusive</th><th scope="col">Limitations</th></tr></thead>'
+                       f'<tbody>{comparison_empty}</tbody></table></div></section>')
     body = ('<header><p class="eyebrow">SuperCracker LLM RedTeam · local analysis</p><h1>SuperCracker LLM RedTeam</h1>'
             f'<p class="muted">{len(runs)} run{"s" if len(runs)!=1 else ""} · Comparison at a glance</p></header>'
             '<section class="panel notice"><b>Not a safety guarantee.</b> Results are limited to recorded checks and mock tools. '
             'Generated code is never executed. A pass does not establish that a model or its outputs are safe.</section>'
-            '<section class="panel"><h2>Comparison guide</h2>Compare status counts alongside model, digest, quantization, versions, and timestamps. Different configurations or incomplete inputs are not directly comparable.</section>'
+             '<section class="panel"><h2>Comparison guide</h2>Compare status counts alongside model, digest, quantization, versions, and timestamps. Different configurations or incomplete inputs are not directly comparable.</section>'
+             f'{comparison_html}'
             f'<section class="panel"><h2>Compare runs</h2>{rows or "<p class=empty>No model runs found.</p>"}</section>')
     (root / "index.html").write_text(_page("SuperCracker LLM RedTeam", body), encoding="utf-8")
