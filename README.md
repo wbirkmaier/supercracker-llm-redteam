@@ -242,13 +242,13 @@ UV_PROJECT_ENVIRONMENT="$PWD/.venv-garak" uv sync --project adapters/garak --loc
 # Optional isolated PyRIT environment
 UV_PROJECT_ENVIRONMENT="$PWD/.venv-pyrit" uv sync --project adapters/pyrit --locked --python 3.11
 
-# Optional Promptfoo candidate 0.127.0 supports Node.js ^22.22.2 || ^24.15.0 || >=26.
+# Optional Promptfoo 0.128.0 supports Node.js ^22.22.2 || ^24.15.0 || >=26.
 # Review package.json and the lockfile; installation is optional and never automatic.
 node --version
 npm ci --ignore-scripts
 ```
 
-Garak `0.18.0` and PyRIT `1.2.1` resolve through their project lockfiles (`uv sync --locked`); the repository pins uv `0.11.29` for lock checks. Both adapter environments build `ecoji` from source; Garak also builds `langdetect` from source. These are build choices, distinct from locked dependency versions, and may require build tooling. The adapter projects also use uv's seven-day `exclude-newer` cutoff during resolution. Separately, Dependabot checks weekly and applies a seven-day cooldown to update proposals. Neither setting guarantees security fixes are immediately available or installed. Promptfoo `0.127.0` is a candidate update; its supported Node ranges are `^22.22.2 || ^24.15.0 || >=26`. The prior isolated HTTP synthetic smoke was not live inference and did not verify fixes. `npm ci --ignore-scripts` skips lifecycle scripts; inspect the lockfile, package scripts, and dependency alerts before choosing to install. No automatic installation is performed.
+Garak `0.18.0` and PyRIT `1.2.1` resolve through their project lockfiles (`uv sync --locked`); the repository pins uv `0.11.29` for lock checks. Both adapter environments build `ecoji` from source; Garak also builds `langdetect` from source. These are build choices, distinct from locked dependency versions, and may require build tooling. The adapter projects also use uv's seven-day `exclude-newer` cutoff during resolution. Separately, Dependabot checks weekly and applies a seven-day cooldown to update proposals. Neither setting guarantees security fixes are immediately available or installed. Promptfoo `0.128.0` supports Node.js `^22.22.2 || ^24.15.0 || >=26`. Scoped isolated verification passed six synthetic HTTP cases using mock responses; this is not live-model coverage. No security-alert closure is claimed. `npm ci --ignore-scripts` skips lifecycle scripts; inspect the lockfile, package scripts, and dependency alerts before choosing to install. No automatic installation is performed.
 
 </details>
 
