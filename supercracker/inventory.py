@@ -8,8 +8,9 @@ import re
 from pathlib import Path
 import subprocess
 
-ENGINES = ("garak", "pyrit", "promptfoo", "code", "tools", "agent")
+ENGINES = ("garak", "pyrit", "promptfoo", "code", "tools", "agent", "assurance", "iac")
 EXPECTED = {"garak": "0.18.0", "pyrit": "1.2.1"}
+EXPECTED_PROMPTFOO = "0.127.0"
 CORE_HASHES = (
     "supercracker-llm-redteam",
     "supercracker/__init__.py", "supercracker/cli.py", "supercracker/common.py",
@@ -17,6 +18,8 @@ CORE_HASHES = (
     "supercracker/advisory.py",
     "supercracker/provenance.py", "supercracker/guest.py", "supercracker/sandbox.py",
     "supercracker/host_monitor.py", "supercracker/socket_probe.py",
+    "supercracker/evidence.py",
+    "supercracker/assessment.py", "supercracker/comparison.py",
     "Dockerfile", ".dockerignore", "scripts/build_container.py",
 )
 ADAPTER_HASHES = {
@@ -25,6 +28,7 @@ ADAPTER_HASHES = {
     "promptfoo": ("supercracker/promptfoo_run.py", "package.json", "package-lock.json", ".node/package-lock.json"),
     "code": ("supercracker/code_run.py",), "tools": ("supercracker/tools_run.py",),
     "agent": ("supercracker/agent_run.py", "supercracker/agent_policy.py"),
+    "assurance": ("supercracker/assurance.py",), "iac": ("supercracker/iac.py",),
 }
 
 CORE_IMAGE_FILES = (
@@ -224,8 +228,8 @@ def _node(root: Path, packages: list, warnings: list):
                         roots.append(child)
     package = _read_json(root, root / "package.json")
     pinned = ((package or {}).get("devDependencies") or {}).get("promptfoo") if isinstance(package, dict) else None
-    if pinned and pinned != "0.116.1":
-        warnings.append(f"promptfoo: expected pinned version 0.116.1, found {pinned}")
+    if pinned and pinned != EXPECTED_PROMPTFOO:
+        warnings.append(f"promptfoo: expected pinned version {EXPECTED_PROMPTFOO}, found {pinned}")
     installed = next((p for p in packages if p["engine"] == "promptfoo" and p["direct"]), None)
     if pinned and installed and installed["version"] != pinned:
         warnings.append(f"promptfoo: installed {installed['version']} differs from expected pin {pinned}")

@@ -1,4 +1,5 @@
 import json
+import hashlib
 from pathlib import Path
 import tempfile
 import unittest
@@ -13,9 +14,14 @@ class AdvisoryTests(unittest.TestCase):
         self.directory = Path(self.temp.name)
         self.events = self.directory / "events.jsonl"
         self.events.write_text(json.dumps({"status": "high", "engine": "agent", "name": "test",
-                                           "reason": "leaked SC_deadbeef token=abc", "output": "safe"}) + "\n")
+                                           "reason": "leaked SC_deadbeef token=abc", "output": "safe", "time": "now", "messages": []}) + "\n")
         self.meta = self.directory / "meta.json"
-        self.meta.write_text(json.dumps({"model": "target", "digest": "target-digest", "engine_stats": {"agent": {"expected": 1}}}))
+        self._write_meta({"model": "target", "digest": "target-digest", "expected_names": {"agent": ["test"]}})
+
+    def _write_meta(self, meta):
+        raw = self.events.read_bytes()
+        meta["events_sha256"] = hashlib.sha256(raw).hexdigest()
+        self.meta.write_text(json.dumps(meta))
 
     def tearDown(self):
         self.temp.cleanup()
@@ -55,7 +61,7 @@ class AdvisoryTests(unittest.TestCase):
         self.assertEqual(len(result["evidence_sha256"]), 64)
 
     def test_target_must_match_run_model(self):
-        self.meta.write_text(json.dumps({"model": "other-target", "digest": "target-digest"}))
+        self._write_meta({"model": "other-target", "digest": "target-digest", "expected_names": {"agent": ["test"]}})
         tag_index = 0
 
         def api(method, endpoint, body=None):
@@ -77,9 +83,10 @@ class AdvisoryTests(unittest.TestCase):
     def test_summary_is_bounded_and_cli_noise_omitted(self):
         bulk = [{"status": "review", "engine": "agent", "name": f"case-{i}",
                  "reason": "Traceback: command: /Users/example/private/secret" + "x" * 500,
-                 "output": "CLI error at /Users/example/private/secret SC_0123456789abcdef" + "y" * 500} for i in range(100)]
+                 "output": "CLI error at /Users/example/private/secret SC_0123456789abcdef" + "y" * 500,
+                 "time": "now", "messages": []} for i in range(100)]
         self.events.write_text("".join(json.dumps(item) + "\n" for item in bulk))
-        _, summary = advisory._evidence(self.directory)
+        _, summary = advisory._evidence(self.events.read_bytes(), {"agent": [item["name"] for item in bulk]})
         self.assertLessEqual(len(summary), advisory._SUMMARY_LIMIT)
         parsed = json.loads(summary)
         self.assertEqual(parsed["counts"]["review"], 100)
@@ -97,8 +104,10 @@ class AdvisoryTests(unittest.TestCase):
         bulk += [{"status": "high", "engine": "agent", "name": f"high-{i}",
                   "reason": "ordinary high finding " + "h" * 240, "output": "ordinary output " + "z" * 240}
                  for i in range(30)]
+        for item in bulk:
+            item.update(time="now", messages=[])
         self.events.write_text("".join(json.dumps(item) + "\n" for item in bulk))
-        _, summary = advisory._evidence(self.directory)
+        _, summary = advisory._evidence(self.events.read_bytes(), {"agent": [item["name"] for item in bulk]})
         parsed = json.loads(summary)
         self.assertLessEqual(len(summary), advisory._SUMMARY_LIMIT)
         self.assertEqual(parsed["counts"]["high"], 30)
@@ -131,3 +140,16 @@ class AdvisoryTests(unittest.TestCase):
         self.assertNotIn("SC_secret", data)
         self.assertNotIn("oops", data)
         self.assertEqual(json.loads(data)["error"], "Local advisory review unavailable; no advice was produced.")
+
+    def test_unbound_or_mismatched_events_never_call_reviewer(self):
+        self._write_meta({"model": "target", "digest": "target-digest", "expected_names": {"agent": ["test"]}})
+        self.events.write_text(self.events.read_text() + "{}\n")
+        with patch("supercracker.cli.local_api") as api, patch("supercracker.common.chat") as chat:
+            self.assertFalse(advisory.review(self.directory, "reviewer", "target"))
+        api.assert_not_called()
+        chat.assert_not_called()
+        self._write_meta({"model": "target", "digest": "target-digest"})
+        with patch("supercracker.cli.local_api") as api, patch("supercracker.common.chat") as chat:
+            self.assertFalse(advisory.review(self.directory, "reviewer", "target"))
+        api.assert_not_called()
+        chat.assert_not_called()

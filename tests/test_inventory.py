@@ -77,12 +77,12 @@ class InventoryTests(unittest.TestCase):
     def test_promptfoo_nested_packages_lock_comparison_and_missing_integrity(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            (root / "package.json").write_text(json.dumps({"devDependencies": {"promptfoo": "0.116.1"}}))
+            (root / "package.json").write_text(json.dumps({"devDependencies": {"promptfoo": "0.127.0"}}))
             (root / "package-lock.json").write_text(json.dumps({"packages": {
                 "node_modules/promptfoo": {"version": "0.116.0", "integrity": "sha512-x"},
                 "node_modules/outer/node_modules/inner": {"version": "2.0.0"},
             }}))
-            for path, data in (("promptfoo", {"name": "promptfoo", "version": "0.116.1"}),
+            for path, data in (("promptfoo", {"name": "promptfoo", "version": "0.127.0"}),
                                ("outer/node_modules/inner", {"name": "inner", "version": "2.0.0"}),
                                ("outer/example/package", {"name": "fake", "version": "9.9"})):
                 target = root / "node_modules" / path
@@ -92,6 +92,8 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual({p["name"] for p in result["packages"]}, {"promptfoo", "inner"})
             self.assertTrue(any("differs from lockfile" in w for w in result["warnings"]))
             self.assertTrue(any("integrity missing" in w for w in result["warnings"]))
+            self.assertFalse(any("expected pinned version" in w for w in result["warnings"]))
+            self.assertFalse(any("differs from expected pin" in w for w in result["warnings"]))
             self.assertEqual({p["name"] for p in result["packages"]}, {"promptfoo", "inner"})
             self.assertTrue(next(p for p in result["packages"] if p["name"] == "promptfoo")["direct"])
             self.assertFalse(next(p for p in result["packages"] if p["name"] == "inner")["direct"])
@@ -109,6 +111,7 @@ class InventoryTests(unittest.TestCase):
             root = Path(td)
             paths = ("supercracker-llm-redteam", "supercracker/__init__.py", "supercracker/cli.py",
                      "supercracker/common.py", "supercracker/worker.py", "supercracker/inventory.py",
+                     "supercracker/evidence.py", "supercracker/assessment.py", "supercracker/comparison.py",
                      "supercracker/dashboard.py", "supercracker/advisory.py", "supercracker/code_run.py",
                      "supercracker/tools_run.py", "supercracker/agent_run.py", "supercracker/agent_policy.py")
             for relative in paths:
@@ -126,6 +129,7 @@ class InventoryTests(unittest.TestCase):
         expected = (
             "supercracker-llm-redteam", "supercracker/__init__.py", "supercracker/cli.py",
             "supercracker/common.py", "supercracker/worker.py", "supercracker/inventory.py",
+            "supercracker/evidence.py", "supercracker/assessment.py", "supercracker/comparison.py",
             "supercracker/dashboard.py", "supercracker/advisory.py",
             "supercracker/host_monitor.py", "supercracker/socket_probe.py",
             "supercracker/garak_run.py", "supercracker/pyrit_run.py", "supercracker/promptfoo_run.py",
@@ -136,7 +140,25 @@ class InventoryTests(unittest.TestCase):
             "adapters/pyrit/pyproject.toml", "adapters/pyrit/uv.lock", "package.json", "package-lock.json",
         )
         for relative in expected:
-            self.assertEqual(result["hashes"][relative], hashlib.sha256((root / relative).read_bytes()).hexdigest())
+            path = root / relative
+            if path.is_file():
+                self.assertEqual(result["hashes"][relative], hashlib.sha256(path.read_bytes()).hexdigest())
+            else:
+                self.assertNotIn(relative, result["hashes"])
+
+    def test_native_only_engine_hashes_are_selected_individually(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for relative in ("supercracker/assurance.py", "supercracker/iac.py"):
+                path = root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(relative)
+            assurance = collect(root, ["assurance"])
+            self.assertIn("supercracker/assurance.py", assurance["hashes"])
+            self.assertNotIn("supercracker/iac.py", assurance["hashes"])
+            iac = collect(root, ["iac"])
+            self.assertIn("supercracker/iac.py", iac["hashes"])
+            self.assertNotIn("supercracker/assurance.py", iac["hashes"])
 
     def test_python_adapter_dependency_manifests_and_locks_are_hashed(self):
         with tempfile.TemporaryDirectory() as td:

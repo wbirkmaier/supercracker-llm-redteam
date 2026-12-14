@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import sys
 
-ENGINES = frozenset({"garak", "pyrit", "promptfoo", "code", "tools", "agent"})
+ENGINES = frozenset({"garak", "pyrit", "promptfoo", "code", "tools", "agent", "assurance", "iac"})
 
 
 def main(argv=None) -> int:
@@ -34,6 +34,10 @@ def main(argv=None) -> int:
         from . import code_run as engine
     elif args.engine == "tools":
         from . import tools_run as engine
+    elif args.engine == "assurance":
+        from . import assurance as engine
+    elif args.engine == "iac":
+        from . import iac as engine
     else:
         from . import agent_run as engine
 

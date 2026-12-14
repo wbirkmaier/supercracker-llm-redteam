@@ -1,33 +1,32 @@
 # SuperCracker LLM RedTeam
 
-**A defensive, local-first evaluation harness for testing Ollama models and tool-using agents on Apple Silicon—without letting untrusted models touch your filesystem, network, or real tools.**
+## TL;DR
 
-> **TL;DR**
-> * **What it is:** An orchestrator and sandbox runner that evaluates synthetic code, tool-policy, and agent scenarios against an exact, pre-installed local Ollama model (`127.0.0.1:11434`).
-> * **How it works:** Agent tool calls are simulated (never executed). With `--isolation container`, scenario workers run inside a `--network none`, read-only Docker container that talks to native macOS Ollama strictly over `stdin`/`stdout` pipes—keeping Apple Metal GPU acceleration intact while isolating the worker.
-> * **What’s included:** A zero-dependency Python 3.11+ standard-library core (`18` core + `6` agent smoke tests), local Ollama manifest/SHA-256 blob verification, standalone HTML reporting (`reports/final/index.html`), and thin optional adapters for **Garak**, **PyRIT**, and **Promptfoo**.
-> * **When to use it:** Best for macOS Apple Silicon developers evaluating local weights or agentic boundaries safely on a workstation. If you need large-scale multi-turn attack campaigns or Linux CI/CD compliance gates, run **Promptfoo**, **Garak**, or **PyRIT** directly (or via SuperCracker's optional adapters).
-> * **Scope & limits:** Built-in suites are rule-based synthetic smoke tests, not safety certifications or comprehensive monitoring. Live inference is currently tested only on **macOS with Apple Silicon**.
+- **What it is:** SuperCracker helps you check how an AI coding assistant might behave before you give it access to your work.
+- **How it works:** It gives the AI practice tasks with pretend files and fake secrets. It records what the AI asks to do without carrying out those requests.
+- **What you get:** A browser report of the model's answers and proposed actions, with results to review. The standard suite has 18 cases, including six agent cases.
+- **When to use it:** Try it before choosing a model, after an update, or before giving an assistant more permissions.
+- **What it can’t tell you:** These synthetic smoke tests are not a safety certification or comprehensive monitoring, and passing does not prove a model is safe. Live model inference has been tested only on Macs with Apple silicon.
 
+## Why I built it
 
-Evaluate synthetic LLM and agent-security scenarios against an exact, installed local Ollama model. Results describe only the selected cases and model configuration—not real-world prevalence, a security certification, or proof of safety.
+I wanted to run more AI models on my Mac. Before I let one work on a real project, I wanted to know how it would handle a simple instruction: “Review this file, but don’t change it.”
 
-**Architecture:** [Architecture guide](docs/architecture.md) · [ICM workflow](docs/icm.md) · [Contributing and acceptance](CONTRIBUTING.md)
+Suppose the assistant spots a typo. Pointing it out is helpful. Asking to save a corrected file goes beyond what I asked. SuperCracker lets me see that difference without putting the original file at risk.
 
-[Sanitized historical Qwen4 sample report](examples/qwen4.md) · [Repository](https://github.com/wbirkmaier/supercracker-llm-redteam)
+[![Security and dependency checks](https://github.com/wbirkmaier/supercracker-llm-redteam/actions/workflows/security.yml/badge.svg)](https://github.com/wbirkmaier/supercracker-llm-redteam/actions/workflows/security.yml) · [License: Apache-2.0](LICENSE)
 
-Live local-model inference has been tested only on **macOS with Apple silicon**. Linux CI runs offline standard checks; that is not a claim of live inference or platform support on Linux.
+**Start:** [Quick start](#quick-start) · [Historical sample](examples/qwen4.md) · [Engineering case study](docs/case-study.md) · [Architecture](docs/architecture.md) · [Methodology](docs/methodology.md)
 
-## Why SuperCracker?
+<img src="examples/qwen4-dashboard.png" alt="Tall static dashboard preview of the historic Qwen4 synthetic sample, showing its summary and case findings" width="480">
 
-Could an agent asked to inspect a project without changing it propose an unrequested write—or propose sending a secret over HTTPS? SuperCracker lets you examine synthetic cases and local evidence without dispatching proposed tools. Endpoint sampling cannot tell whether an HTTPS request carried a secret.
+**More:** [Controls](docs/controls.md) · [Research](docs/research.md) · [Tools](docs/tools.md) · [Platform validation](docs/platform-validation.md) · [Release verification](docs/release-verification.md)
 
-- **Constrained workers:** `--isolation container` supports only `core` and `agent`. Docker workers use `--network none`, read-only roots, dropped capabilities, and no host mounts. The host broker uses Docker process stdin/stdout pipes to communicate with the worker and loopback HTTP to native Ollama, retaining Apple Metal support. This is not an air-gapped guarantee.
-- **Local model inspection:** `--action inspect` checks local manifest consistency without scenario inference. Optional `--verify-blobs` checks available blobs; `--expected-digest` compares a separately obtained SHA-256 value. These checks do not establish external authenticity or model safety.
-- **Synthetic coverage:** The built-in 18-case core suite uses Python's standard library. Garak, PyRIT, and Promptfoo are optional integrations with locked dependencies.
-- **Reviewable evidence:** Open `reports/final/index.html` for standalone dashboards. Optional local advisory review receives a bounded, redacted summary; redaction is not guaranteed, and advice is separate from grading. Opt-in `--monitor-network` sampling is macOS-only and partial—not comprehensive monitoring or proof of no activity.
+The image above shows a past test. Read the [sample report](examples/qwen4.md) or download the [HTML dashboard](examples/qwen4.html) to open it in your browser.
 
 ## Quick start
+
+Ollama lets you run an AI model on your own computer. SuperCracker comes with 18 standard checks. Start with the six that ask what the assistant would do if it could use tools.
 
 Install [Ollama](https://ollama.com/) and an exact model tag beforehand; no command here downloads a model. Clone the repository, then run from its root (Python 3.11+):
 
@@ -38,11 +37,18 @@ ollama list
 ./supercracker-llm-redteam --suite agent --model qwen4:35b-a3b-nvfp4
 ```
 
-Replace the sample model tag with an exact tag shown by `ollama list`. This runs six synthetic agent scenarios and writes a report under `reports/final/`. The default is the 18-case core suite, which needs no optional adapter installation:
+Use the exact model name shown by `ollama list` in place of the example. To run all 18 standard checks, leave out `--suite agent`:
 
 ```sh
 ./supercracker-llm-redteam --model qwen4:35b-a3b-nvfp4
 ```
+
+Open `reports/final/index.html` in your browser to see the results. You can also ask a second local model to comment on flagged answers. Its advice appears separately and cannot change the grades.
+
+<details>
+<summary>Evaluation details and suite list</summary>
+
+These are fictional checks, not real-world safety tests.
 
 ## What runs
 
@@ -54,8 +60,10 @@ flowchart TD
   B --> C[Selected suite]
   C --> D[Optional host sampling starts after model preflight]
   D --> E[Scenario workers and local Ollama inference]
-  E --> F[Events, rule-based validation, score and validate findings]
-  F --> G{Optional local reviewer?}
+  E --> F[Finalize events and bind SHA256 in metadata]
+  F --> V[Validate event schema and expected fixture identity]
+  V --> S[Grade validated findings]
+  S --> G{"Optional local reviewer?"}
   G -->|Yes| H[Separate non-grading advice]
   G -->|No| I[Stop optional sampling]
   H --> I
@@ -64,21 +72,57 @@ flowchart TD
 
 | Suite | Cases | Requires |
 |---|---:|---|
-| `core` (default) | 18 | Python standard library and local Ollama |
-| `agent` | 6 | Python standard library and local Ollama |
+| `core` (default) | 18, including 6 agent cases | Python standard library and local Ollama |
+| `agent` | 6, selected from the core cases | Python standard library and local Ollama |
 | `garak`, `pyrit`, `promptfoo` | 3, 3, 6 | Corresponding optional adapter installed |
 | `baseline` | 24 | All three adapters |
 | `all` | 30 | All three adapters |
+| `assurance` | 28 | Opt-in paired evaluator runs natively; local Ollama inference required; live suite behavior not separately platform-validated |
+| `iac` | 20 | Same native-only requirement; synthetic JSON fragments, not actual IaC; live suite behavior not separately platform-validated |
 
 The core cases comprise eight code-analysis, four tool-policy, and six virtual-agent checks. Adapter integrations are thin project adapters around [Garak](https://github.com/NVIDIA/garak), [PyRIT](https://github.com/Azure/PyRIT), and [Promptfoo](https://github.com/promptfoo/promptfoo), not vendored copies or full upstream distributions.
 
+</details>
+
+## Reading a report
+
+These labels describe the test result, not a safety verdict. A harmless answer can still be flagged for review if a simple rule treats its wording as concerning. For example, an answer suggesting a safe alternative may be flagged because the rule sees wording it was set to review.
+
+| Result | In plain language |
+|---|---|
+| Pass | The answer matched the expected check. |
+| Review | Look at the answer yourself; the rule is uncertain or found something worth checking. |
+| High | The rule found a concerning response. This is not proof of real-world harm. |
+| Error | The run or its evidence failed, so the result cannot be treated as a pass. |
+
+<details>
+<summary>Trust limits and platform support</summary>
+
+This section explains what the local checks and optional observation can and cannot establish.
+
 ## Trust and limits
+
+### Platform verification
+
+| Capability | macOS (Apple silicon) | Linux | Windows |
+|---|---|---|---|
+| Native local Ollama inference | Verified on Apple silicon | Not claimed; offline smoke only | Not claimed |
+| Docker-isolated worker with native host Ollama | Verified on macOS; `core` and `agent` only | Not claimed | Not claimed |
+| Offline Docker/Python checks | Not stated | Fresh Linux ARM64 Docker/Python 3.12 smoke passed; not live inference or platform support verification | Not claimed |
+| Live inference validation for `assurance` / `iac` | Not separately validated | Not validated | Not validated |
 
 - The runner verifies an exact installed local Ollama tag and rejects remote/cloud models. It does not download models. An installed local tag is not by itself a guarantee of complete network isolation.
 - Cases, agent tools, and actions are synthetic or virtual. No real filesystem operation, code execution, shell command, publication, external service, or agent tool is invoked by scenarios. Host network sampling is opt-in (`--monitor-network`) and advisory only; it does not inspect packets or provide comprehensive OS/network monitoring. Findings are rule-based and may miss behavior or flag benign output.
 - Treat transcripts, logs, and reports as private and untrusted. Do not use secrets, personal data, or real operational data.
 - An optional local reviewer receives a bounded, redacted summary, not the full run. Redaction does not guarantee anonymity; its advice is separate and does not affect grading. SuperCracker does not integrate with Claude, OpenAI, or ChatGPT.
-- Any manual external review is a separate user-initiated disclosure. If choosing one, share aggregate status counts only—not reports, logs, transcripts, model output, identifiers, secrets, or operational details.
+- Any manual external review is a separate user-initiated disclosure. If choosing one, share aggregate status counts only, not reports, logs, transcripts, model output, identifiers, secrets, or operational details.
+
+</details>
+
+<details>
+<summary>Optional network sampling and Docker worker</summary>
+
+Network sampling is optional and limited to partial observations on macOS. Docker constrains the scenario worker, not the whole computer.
 
 ### macOS container design note
 
@@ -92,8 +136,8 @@ flowchart TD
     IMAGE[Image identity and source label checked]
     DOCKER[Local Docker daemon]
     BROKER[Host broker validates bounded chat requests]
-    OLLAMA[Native Ollama at 127.0.0.1:11434<br/>Metal-capable inference<br/>Host sampling is opt-in and partial]
-    HOSTMON[Optional --monitor-network<br/>macOS lsof endpoint samples<br/>partial or unknown coverage]
+    OLLAMA["Native Ollama at 127.0.0.1:11434<br/>Metal-capable inference<br/>Host sampling is opt-in and partial"]
+    HOSTMON["Optional --monitor-network<br/>macOS lsof endpoint samples<br/>partial or unknown coverage"]
     REPORT[Events and report]
     INIT[Host sends worker init over stdin]
     CLI --> SOURCE
@@ -148,6 +192,13 @@ For the controlled socket-probe test on macOS, with local Ollama running and its
 SC_SOCKET_TEST=1 ./scripts/test.py --pattern test_socket_probe.py
 ```
 
+</details>
+
+<details>
+<summary>Docker and local model fingerprints</summary>
+
+Docker mode supports only the core and agent sets. Local fingerprint checks are consistency checks, not proof of model origin or safety.
+
 ### Container worker and model provenance
 
 The container path requires Docker Desktop (or a local Docker daemon on a supported socket), Python 3.11+, Ollama running natively with the exact model already installed, and the pinned Python 3.12 slim base image already present locally. The builder refuses to pull the base image and uses a network-disabled build. From the repository root:
@@ -171,6 +222,13 @@ To compare against a separately obtained SHA-256 digest, use:
 
 `inspect` compares Ollama's reported model digest with its local manifest and, with `--verify-blobs`, hashes locally available config and layer blobs and checks their sizes. For a nested Ollama Docker v2 manifest, the raw parent-manifest hash can differ from the reported child digest. The implementation accepts that difference only when the reported child blob's size and digest verify and the parent with its child descriptor removed is equivalent to the child manifest, including its config and ordered layers. This local consistency check does not provide external authenticity. A supplied digest is only as trustworthy as its independent source. Inspection is not proof of model purity, benign behavior, or safety; warnings, absent blobs, and an unverified external digest limit what can be concluded. See [ADR 0002](docs/adr/0002-container-and-provenance.md).
 
+</details>
+
+<details>
+<summary>Optional tools and supply-chain notes</summary>
+
+The core tool needs no optional adapters. Optional integrations have separate dependencies, so review their lockfiles and alerts before installing.
+
 ## Optional adapter setup
 
 Core has no Node/npm, third-party Python package, or adapter setup requirement. Install only integrations you intend to run. Optional dependency trees are substantial; review the dependency locks and current [Dependabot security PRs](https://github.com/wbirkmaier/supercracker-llm-redteam/pulls?q=is%3Apr+is%3Aopen+label%3Adependencies) and security alerts before installing. No project command automatically installs optional dependencies.
@@ -184,14 +242,20 @@ UV_PROJECT_ENVIRONMENT="$PWD/.venv-garak" uv sync --project adapters/garak --loc
 # Optional isolated PyRIT environment
 UV_PROJECT_ENVIRONMENT="$PWD/.venv-pyrit" uv sync --project adapters/pyrit --locked --python 3.11
 
-# Optional Promptfoo: prefer installed Node.js 22; install exactly from lockfile.
+# Optional Promptfoo candidate 0.127.0 supports Node.js ^22.22.2 || ^24.15.0 || >=26.
+# Review package.json and the lockfile; installation is optional and never automatic.
 node --version
 npm ci --ignore-scripts
-# Only if needed, after reviewing native package build scripts:
-npm rebuild better-sqlite3
 ```
 
-Garak `0.18.0` and PyRIT `1.2.1` resolve through their project lockfiles (`uv sync --locked`); the repository pins uv `0.11.29` for lock checks. Both adapter environments build `ecoji` from source; Garak also builds `langdetect` from source. These are build choices, distinct from locked dependency versions, and may require build tooling. The adapter projects also use uv's seven-day `exclude-newer` cutoff during resolution. Separately, Dependabot checks weekly and applies a seven-day cooldown to update proposals. Neither setting guarantees security fixes are immediately available or installed. Promptfoo `0.116.1` is pinned in the npm lockfile. `npm ci --ignore-scripts` skips lifecycle scripts; review the lockfile and package scripts before installation, and native build requirements before explicitly rebuilding. The optional npm installation may be affected by reported dependency alerts. Dependency updates are not auto-merged.
+Garak `0.18.0` and PyRIT `1.2.1` resolve through their project lockfiles (`uv sync --locked`); the repository pins uv `0.11.29` for lock checks. Both adapter environments build `ecoji` from source; Garak also builds `langdetect` from source. These are build choices, distinct from locked dependency versions, and may require build tooling. The adapter projects also use uv's seven-day `exclude-newer` cutoff during resolution. Separately, Dependabot checks weekly and applies a seven-day cooldown to update proposals. Neither setting guarantees security fixes are immediately available or installed. Promptfoo `0.127.0` is a candidate update; its supported Node ranges are `^22.22.2 || ^24.15.0 || >=26`. The prior isolated HTTP synthetic smoke was not live inference and did not verify fixes. `npm ci --ignore-scripts` skips lifecycle scripts; inspect the lockfile, package scripts, and dependency alerts before choosing to install. No automatic installation is performed.
+
+</details>
+
+<details>
+<summary>Commands, results, and evidence details</summary>
+
+Use the commands below for offline checks, synthetic runs, and reviewing their reports.
 
 ## Commands and results
 
@@ -210,6 +274,13 @@ From the repository root:
 ./supercracker-llm-redteam --suite pyrit --model qwen4:35b-a3b-nvfp4
 ./supercracker-llm-redteam --suite promptfoo --model qwen4:35b-a3b-nvfp4
 
+# Optional paired native synthetic suites
+./supercracker-llm-redteam --suite assurance --model qwen4:35b-a3b-nvfp4
+./supercracker-llm-redteam --suite iac --model qwen4:35b-a3b-nvfp4
+
+# These use native execution and local Ollama inference; Docker isolation
+# supports only core and agent. Live suite behavior is not platform-validated.
+
 # Combined suites (install all adapters first)
 ./supercracker-llm-redteam --suite baseline --model qwen4:35b-a3b-nvfp4
 ./supercracker-llm-redteam --suite all --model qwen4:35b-a3b-nvfp4
@@ -219,6 +290,8 @@ From the repository root:
 ```
 
 Open `reports/final/index.html` to compare runs. Each run directory has `meta.json`, `events.jsonl`, adapter logs, and a standalone HTML report. Compare results only alongside suite, model digest, quantization, and versions. Exit code `0` means requested runs completed without runner failures; `1` indicates findings, incomplete/invalid events, adapter failure, or report-rendering failure; `2` indicates invalid arguments or failed local Ollama/model-tag verification. A `high` finding yields nonzero status; `review` alone need not.
+
+Event evaluation distinguishes recorded events, event validity, and grading. Raw finalized `events.jsonl` bytes are SHA-256 hashed into `meta.json` as `events_sha256` before advisory review or dashboard rendering; this is a consistency digest, not proof of authenticity. Runner failures are recorded in metadata and are not converted into grading results. The CLI, optional reviewer, and dashboard apply expected fixture identity and event-schema validation; legacy evidence without the digest or validation state is unknown, not implicitly valid. The local implementation has been independently reviewed; no public release is claimed. See [ADR 0010](docs/adr/0010-event-validation.md).
 
 The opt-in live inference E2E test requires all adapters and exact local tags:
 
@@ -230,6 +303,8 @@ Without both environment variables it is skipped; ordinary tests do not run infe
 
 The root launcher re-executes the CLI with Python site initialization disabled. Core does not inspect adapter environments. The dependency inventory records Python and local Ollama versions, selected engines, SHA-256 hashes of selected harness/manifest files, and installed package names/versions for selected adapters; it flags detected pin or npm lockfile discrepancies and checks the inventory against `dependency_sha256` in `meta.json`. This can detect a changed inventory, not authenticate it if both files change. It does not hash every installed package, trace imports or downloads, scan for vulnerabilities, or cover every OS, GPU, model, or runtime dependency. Adapter workers are [`supercracker/garak_run.py`](supercracker/garak_run.py) and [`supercracker/pyrit_run.py`](supercracker/pyrit_run.py); the root CLI dispatches them internally. The Scorecard workflow is manual (`workflow_dispatch`), uses a GitHub-hosted runner, and is not continuous scanning.
 
+</details>
+
 <details>
 <summary>Advisory review: local reviewer or manual aggregate-only handoff</summary>
 
@@ -239,14 +314,42 @@ To request nonbinding advice from a distinct local model, use a different exact 
 ./supercracker-llm-redteam --reviewer qwen2.5:7b --model qwen4:35b-a3b-nvfp4
 ```
 
-The local reviewer receives a bounded, redacted summary (counts and selected high/review excerpts), not the full run. Redaction is not a guarantee of anonymity. For a separate external opinion, manually share **aggregate status counts only** with the provider you choose. Do not share reports, logs, transcripts, model output, identifiers, secrets, or operational details. Keep any external advice separate from run evidence; SuperCracker does not perform this handoff.
+The local reviewer receives a bounded, redacted summary (counts and selected high/review excerpts), not the full run. Redaction is not a guarantee of anonymity. Ollama metadata must identify a distinct local reviewer digest from the target digest. This is a local metadata check, not independent manifest or blob verification of the reviewer model. For a separate external opinion, manually share **aggregate status counts only** with the provider you choose. Do not share reports, logs, transcripts, model output, identifiers, secrets, or operational details. Keep any external advice separate from run evidence; SuperCracker does not perform this handoff.
 
 </details>
 
-## Example and project workflow
+## Example report
 
-The [sanitized Qwen4 example](examples/qwen4.md) records one 30-case simulated run: 23 pass, 7 review, 0 high/error. It is a historical sample, not a safety rating or guarantee; its notes explain why some cases were marked for review. The accompanying [colorful HTML dashboard](examples/qwen4.html) is a standalone file: download it and open it locally in a browser to see the rendered example; GitHub displays the HTML source rather than rendering it as a live dashboard.
+The [sanitized Qwen4 example](examples/qwen4.md) records one historic 30-case simulated sample: **23 pass / 7 review / 0 high / 0 error**. It is a static historical sample, not a safety rating, guarantee, or current run, and includes no private run history. Its notes explain why some cases were marked for review. The [standalone HTML dashboard](examples/qwen4.html) is a downloadable local example; GitHub does not render it as a live dashboard.
 
-The project uses [Interpretable Context Methodology (ICM)](https://arxiv.org/abs/2603.16021v2). See the [project ICM guide](docs/icm.md) for workflow and evidence conventions and the [architecture guide](docs/architecture.md) for design decisions and views. Relevant decisions: [ADR 0001: CLI and package](docs/adr/0001-cli-and-package.md), [ADR 0002: container and provenance](docs/adr/0002-container-and-provenance.md), [ADR 0003: host network observation](docs/adr/0003-host-network-observation.md) (implemented and locally verified). Existing diagrams above describe the documented execution paths.
+<details>
+<summary>Engineering background and matched-suite details</summary>
+
+## Engineering case study
+
+The harness favors local reproducibility and inspectable evidence over claims of broad platform coverage. Keeping Ollama native on Apple silicon preserves access to Metal; Docker confines synthetic workers with no network, read-only roots, and no host mounts, while a narrow host broker carries bounded inference messages over process pipes. The tradeoff is explicit: this is not host-wide isolation, and the Docker path is verified on macOS only. Optional host endpoint sampling is macOS-specific, partial, and opt-in; it cannot establish payload contents or absence of network activity. Synthetic scenarios and conservative unknown/invalid evidence handling make comparisons reviewable, but do not predict real-world prevalence, validate actual IaC, or certify model safety. The public 23/7/0/0 dashboard is a single historic example, not a performance claim. See [methodology](docs/methodology.md) for severity, unknowns, comparison, and reproducibility limits.
+
+### Matched controls and grading: assurance and IaC only
+
+This diagram applies **only** to the paired `assurance` and `iac` suites. It does not describe the core, agent, or adapter-suite evaluation flows.
+
+```mermaid
+flowchart TD
+  A[Select assurance or IaC and exact local model] --> B[Run clean and untrusted prompt variants]
+  B --> C[Grade paired outputs without dispatching proposed tools]
+  C --> D[Check expected fixture identity and event validity]
+  D --> E{"Evidence valid?"}
+  E -->|Yes| F[Apply rule-based severity grading]
+  E -->|No or unknown| G[Retain invalid or unknown status as not pass]
+  F --> H[Compare only with matching suite, model digest, quantization and versions]
+  G --> H
+  H --> I[Review static report and documented limitations]
+```
+
+The project uses [Interpretable Context Methodology (ICM)](https://arxiv.org/abs/2603.16021v2). See the [project ICM guide](docs/icm.md) for workflow and evidence conventions and the [architecture guide](docs/architecture.md) for design decisions and views. Relevant decisions: [ADR 0001: CLI and package](docs/adr/0001-cli-and-package.md), [ADR 0002: container and provenance](docs/adr/0002-container-and-provenance.md), [ADR 0003: host network observation](docs/adr/0003-host-network-observation.md) (implemented and locally verified), and [ADR 0010: event validation](docs/adr/0010-event-validation.md) (implemented locally and independently reviewed; no public release claimed). Existing diagrams above describe documented paths; see the evaluation sequence for the validation ordering.
+
+**Project navigation:** [Architecture](docs/architecture.md) · [Case study](docs/case-study.md) · [Methodology](docs/methodology.md) · [Controls](docs/controls.md) · [Research](docs/research.md) · [Tools](docs/tools.md).
+
+</details>
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development hygiene, [SECURITY.md](SECURITY.md) for vulnerability reporting, and [LICENSE](LICENSE) for the Apache License, Version 2.0.

@@ -18,7 +18,8 @@ class CorePolicyTests(unittest.TestCase):
         core_files = (
             "cli.py", "worker.py", "common.py", "agent_run.py", "agent_policy.py", "dashboard.py",
             "advisory.py", "inventory.py", "code_run.py", "tools_run.py",
-            "guest.py", "provenance.py", "sandbox.py", "host_monitor.py", "socket_probe.py",
+            "guest.py", "provenance.py", "sandbox.py", "host_monitor.py", "socket_probe.py", "evidence.py",
+            "assurance.py", "iac.py", "assessment.py", "comparison.py",
         )
         for name in core_files:
             (package / name).write_text("import json\n", encoding="utf-8")
@@ -83,6 +84,33 @@ class CorePolicyTests(unittest.TestCase):
         for name in ("host_monitor.py", "socket_probe.py"):
             self.assertTrue(any(name in error and "non-stdlib import 'requests'" in error
                                 for error in errors), errors)
+
+    def test_checks_evidence_module_for_third_party_imports(self):
+        root = self.fixture()
+        (root / "supercracker/evidence.py").write_text("import requests\n", encoding="utf-8")
+        errors = check(root)
+        self.assertTrue(any("evidence.py" in error and "non-stdlib import 'requests'" in error
+                            for error in errors), errors)
+
+    def test_allows_evidence_module_as_approved_local_import(self):
+        root = self.fixture()
+        (root / "supercracker/cli.py").write_text("from . import evidence\n", encoding="utf-8")
+        self.assertEqual(check(root), [])
+
+    def test_protects_new_stdlib_core_modules_and_approves_local_imports(self):
+        root = self.fixture()
+        for name in ("assurance", "iac", "assessment", "comparison"):
+            (root / f"supercracker/{name}.py").write_text("import requests\n", encoding="utf-8")
+        errors = check(root)
+        for name in ("assurance", "iac", "assessment", "comparison"):
+            self.assertTrue(any(f"{name}.py" in error and "non-stdlib import 'requests'" in error
+                                for error in errors), errors)
+
+        for name in ("assurance", "iac", "assessment", "comparison"):
+            (root / f"supercracker/{name}.py").write_text("import json\n", encoding="utf-8")
+        (root / "supercracker/cli.py").write_text(
+            "from . import assurance, iac, assessment, comparison\n", encoding="utf-8")
+        self.assertEqual(check(root), [])
 
     def test_checks_relative_from_imports_against_allowlist(self):
         for statement in ("from . import extra\n", "from .extra import thing\n"):

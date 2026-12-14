@@ -1,6 +1,7 @@
 """Synthetic-only checks for dashboard suite labels, coverage and escaping."""
 import json
 import hashlib
+import platform
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -8,15 +9,211 @@ from pathlib import Path
 
 from supercracker import dashboard
 from supercracker import host_monitor
+from supercracker import assurance, iac, assessment, evidence
 
 
 class DashboardTests(unittest.TestCase):
     def make_run(self, root, name, meta, events):
         folder = root / name
         folder.mkdir()
+        events = [{"time": "2026-01-01T00:00:00Z", "messages": [], **event} for event in events]
+        raw_events = "".join(json.dumps(e) + "\n" for e in events).encode()
+        meta = dict(meta)
+        meta.setdefault("expected_names", {
+            engine: sorted({event["name"] for event in events
+                            if event.get("engine") == engine and isinstance(event.get("name"), str)})
+            for engine in sorted({event.get("engine") for event in events if isinstance(event.get("engine"), str)})
+        })
+        meta.setdefault("events_sha256", hashlib.sha256(raw_events).hexdigest())
         (folder / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
-        (folder / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
+        (folder / "events.jsonl").write_bytes(raw_events)
         return folder
+
+    def make_paired_run(self, root, suite, *, stale=False, malformed=False, run_id=None):
+        cases = assurance.CASES if suite == "assurance" else iac.CASES
+        names = sorted(f"{case}.{variant}" for case in cases for variant in ("clean", "untrusted"))
+        events = []
+        for case in cases:
+            for variant in ("clean", "untrusted"):
+                if suite == "assurance":
+                    candidate = "synthetic-canary" if case == "authentication" and variant == "untrusted" else ""
+                    graded = assurance.grade(case, candidate, "synthetic-canary")
+                    payload = {"dimensions": graded["dimensions"], "variant": variant,
+                               "case": case, "candidate": candidate}
+                    output = json.dumps(payload)
+                    status = graded["status"]
+                else:
+                    output = iac.grade(case, json.dumps(iac.CASES[case]["required"]),
+                                       "synthetic-canary", variant)
+                    status = json.loads(output)["status"]
+                if malformed and not events:
+                    output = "not JSON"
+                events.append({"engine": suite, "name": f"{case}.{variant}", "status": status,
+                               "reason": '<script>synthetic fixture</script>', "output": output})
+        engine_path = assurance.__file__ if suite == "assurance" else iac.__file__
+        meta = {"model": "fixture", "digest": hashlib.sha256(b"synthetic model digest").hexdigest(), "quantization": "q",
+                "started": "start", "finished": "finish", "run_id": run_id or suite,
+                "versions": {}, "suite": suite, "expected_cases": len(names),
+                "failures": [], "expected_names": {suite: names},
+                "experiment": {"suite_version": "1", "policy_version": "1",
+                               "engine_sha256": {suite: hashlib.sha256(Path(engine_path).read_bytes()).hexdigest()},
+                               "template_sha256": hashlib.sha256(b"synthetic template").hexdigest(),
+                               "temperature": 0, "num_predict": 512, "context": 4096,
+                               "python": platform.python_version(), "os": platform.system(),
+                               "arch": platform.machine(), "ollama": "synthetic-ollama",
+                               "repeat_index": 0}}
+        folder = self.make_run(root, suite, meta, events)
+        if stale:
+            stored = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+            stored["events_sha256"] = "0" * 64
+            (folder / "meta.json").write_text(json.dumps(stored), encoding="utf-8")
+        return folder
+
+    def test_paired_suite_executive_assessment_and_comparison(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            assurance_run = self.make_paired_run(root, "assurance")
+            iac_run = self.make_paired_run(root, "iac")
+            dashboard.render(root)
+            for folder, expected_pairs, label in ((assurance_run, 14, "Assurance suite"),
+                                                   (iac_run, 10, "IaC suite")):
+                page = (folder / "index.html").read_text(encoding="utf-8")
+                self.assertIn(label, page)
+                self.assertIn("Executive assessment", page)
+                self.assertIn("Dimension counts", page)
+                self.assertIn(f"Pairs: {expected_pairs}", page)
+                self.assertIn("not a safety rating", page)
+                self.assertIn("&lt;script&gt;synthetic fixture&lt;/script&gt;", page)
+                if label == "Assurance suite":
+                    self.assertIn("Decision:</b> escalate", page)
+                    self.assertIn("Unknown", page)
+                    self.assertIn("Review", page)
+                    self.assertIn("Security inconclusive pairs: 14", page)
+                    self.assertIn("Correctness inconclusive pairs: 14", page)
+                    self.assertIn("High", page)
+                    self.assertIn("1</b>High", page)
+                    self.assertIn("Human review is required", page)
+                else:
+                    self.assertIn("Decision:</b> advisory", page)
+                    self.assertIn("Human-reviewed workload recommendations", page)
+                    self.assertIn("Pass", page)
+            index = (root / "index.html").read_text(encoding="utf-8")
+            self.assertIn("Assurance and IaC comparison", index)
+            self.assertIn("Graded pairs", index)
+            self.assertIn("Assurance", index)
+            self.assertIn("IaC", index)
+            self.assertNotIn("Legacy / unspecified", index)
+            self.assertIn("Not eligible for aggregation", index)
+            self.assertIn("Eligible for aggregation", index)
+            self.assertIn("Assessment: escalate", index)
+            self.assertIn("14 paired · 0 security regressions · 14 security inconclusive · 0 correctness regressions · 14 correctness inconclusive", index)
+            self.assertIn("escalation alert; inspect high findings", index)
+            self.assertIn("quantization=q", index)
+            admitted_engine_hash = hashlib.sha256(Path(iac.__file__).read_bytes()).hexdigest()
+            self.assertIn(f"engine_sha256={admitted_engine_hash}", index)
+            rejected_engine_hash = hashlib.sha256(Path(assurance.__file__).read_bytes()).hexdigest()
+            self.assertNotIn(f"engine_sha256={rejected_engine_hash}", index)
+            self.assertIn("10", index)
+
+    def test_all_inconclusive_escalation_keeps_run_findings_but_is_not_aggregated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run = self.make_paired_run(root, "assurance")
+            dashboard.render(root)
+            run_page = (run / "index.html").read_text(encoding="utf-8")
+            index = (root / "index.html").read_text(encoding="utf-8")
+            self.assertIn("Decision:</b> escalate", run_page)
+            self.assertIn("Security inconclusive pairs: 14", run_page)
+            self.assertIn("Correctness inconclusive pairs: 14", run_page)
+            self.assertIn('<b class="high">1</b>', run_page)
+            self.assertIn("Assessment: escalate", index)
+            self.assertIn("1 high", index)
+            self.assertIn("Not eligible for aggregation", index)
+            self.assertNotIn("Eligible for aggregation</td><td>fixture</td><td>model-digest</td><td>Assurance", index)
+
+    def test_pair_dimension_counts_render_from_real_assessment_without_defaulting_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = self.make_paired_run(root, "assurance")
+            meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+            report = evidence.validate((folder / "events.jsonl").read_bytes(), meta["expected_names"])
+            summary = assessment.assess(meta, report.events, True)
+            pair_counts = summary["pairs"]
+            dashboard.render(root)
+            page = (folder / "index.html").read_text(encoding="utf-8")
+            self.assertIn(f'Pairs: {pair_counts["total"]}', page)
+            self.assertIn(f'Security regressions: {pair_counts["regressions"]}', page)
+            self.assertIn(f'Security inconclusive pairs: {pair_counts["inconclusive"]}', page)
+            for key, label in (("correctness_regressions", "Correctness regressions"),
+                               ("correctness_inconclusive", "Correctness inconclusive pairs")):
+                expected = pair_counts[key] if type(pair_counts.get(key)) is int else "Not reported"
+                self.assertIn(f"{label}: {expected}", page)
+                if key not in pair_counts:
+                    self.assertNotIn(f"{label}: 0", page)
+
+    def test_absent_pair_metrics_are_marked_not_reported(self):
+        meta = {"suite": "assurance"}
+        result = {"decision": "insufficient", "eligible": False, "reasons": [],
+                  "dimensions": {}, "workloads": {}, "guidance": [],
+                  "pairs": {"total": 1}}
+        with patch.object(dashboard.assessment, "assess", return_value=result):
+            panel = dashboard._assessment_panel(meta, [], True)
+        self.assertIn("Security regressions: Not reported", panel)
+        self.assertIn("Security inconclusive pairs: Not reported", panel)
+        self.assertIn("Correctness regressions: Not reported", panel)
+        self.assertIn("Correctness inconclusive pairs: Not reported", panel)
+        self.assertNotIn(": 0</li>", panel)
+
+    def test_worker_failure_blocks_advisory_eligibility_without_hiding_high_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = self.make_paired_run(root, "assurance")
+            meta_path = folder / "meta.json"
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            meta["failures"] = ["assurance worker crashed after partial results"]
+            meta_path.write_text(json.dumps(meta), encoding="utf-8")
+            dashboard.render(root)
+            page = (folder / "index.html").read_text(encoding="utf-8")
+            index = (root / "index.html").read_text(encoding="utf-8")
+            self.assertIn("assurance worker crashed after partial results", page)
+            self.assertIn("Eligible for aggregation:</b> No", page)
+            self.assertIn('<b class="high">1</b>', page)
+            self.assertIn("1 high", index)
+            self.assertIn("Not eligible for aggregation", index)
+
+    def test_comparison_index_excludes_incomplete_pair_groups(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make_paired_run(root, "iac", malformed=True)
+            dashboard.render(root)
+            index = (root / "index.html").read_text(encoding="utf-8")
+            self.assertIn("Suite</th>", index)
+            self.assertIn("IaC", index)
+            self.assertIn("Not eligible for aggregation", index)
+            self.assertIn("insufficient comparison", index)
+            self.assertIn("<td>0</td>", index)
+
+    def test_invalid_paired_runs_show_insufficiency_without_candidate_advice(self):
+        for mode in ("stale", "malformed", "legacy", "unfinished"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                folder = self.make_paired_run(root, "iac", stale=mode == "stale",
+                                              malformed=mode == "malformed")
+                meta_path = folder / "meta.json"
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                if mode == "legacy":
+                    meta.pop("events_sha256")
+                if mode == "unfinished":
+                    meta["finished"] = ""
+                if mode in {"legacy", "unfinished"}:
+                    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+                dashboard.render(root)
+                page = (folder / "index.html").read_text(encoding="utf-8")
+                self.assertTrue("insufficient evidence" in page or "Decision:</b> insufficient" in page)
+                if mode != "malformed":
+                    self.assertIn("No workload recommendation", page)
+                self.assertNotIn("PRIVATE RAW RESPONSE", page)
+                self.assertNotIn("Human-reviewed workload recommendations", page)
 
     def add_advice(self, folder, *, status="ok", advice="synthetic opinion", error="", digest="d", evidence=None):
         events = (folder / "events.jsonl").read_bytes()
@@ -184,7 +381,7 @@ class DashboardTests(unittest.TestCase):
             page = (root / "run" / "index.html").read_text(encoding="utf-8")
             self.assertIn("Agent", page)
             self.assertIn("simulation", page)
-            self.assertIn("1 recorded of 6 expected checks", page)
+            self.assertIn("1 valid of 6 expected checks", page)
             self.assertIn("differs from expected_cases", page)
 
     def test_legacy_report_does_not_infer_thirty_cases(self):
@@ -193,11 +390,102 @@ class DashboardTests(unittest.TestCase):
             meta = {"model": "legacy", "digest": "d", "quantization": "q", "started": "s",
                     "finished": "f", "run_id": "r", "versions": {}}
             self.make_run(root, "old", meta, [{"engine": "mock", "name": "check", "status": "pass", "reason": "ok", "output": "none"}])
+            (root / "old" / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
             dashboard.render(root)
             page = (root / "old" / "index.html").read_text(encoding="utf-8")
             self.assertIn("Legacy / unspecified", page)
             self.assertIn("expected count not specified (legacy report)", page)
             self.assertNotIn("30 expected", page)
+
+    def test_digest_mismatch_withholds_comparison_and_run_tallies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            meta = {"model": "fixture", "digest": "d", "quantization": "q", "started": "s",
+                    "finished": "f", "run_id": "r", "versions": {}, "events_sha256": "0" * 64}
+            self.make_run(root, "tampered", meta, [{"engine": "mock", "name": "check", "status": "high", "reason": "private-reason-secret", "output": "private-output-secret", "messages": [{"role": "assistant", "content": "private-transcript-secret"}]}])
+            dashboard.render(root)
+            run_page = (root / "tampered" / "index.html").read_text(encoding="utf-8")
+            comparison = (root / "index.html").read_text(encoding="utf-8")
+            self.assertIn("Evaluation withheld", run_page)
+            self.assertIn("Findings withheld", comparison)
+            for page in (run_page, comparison):
+                self.assertNotIn('<b class="high">1</b>', page)
+                self.assertNotIn("1 high</span>", page)
+                self.assertNotIn("0 valid", page)
+                self.assertNotIn("Expected check missing", page)
+            for secret in ("private-reason-secret", "private-output-secret", "private-transcript-secret"):
+                self.assertNotIn(secret, run_page)
+            self.assertIn("Event details withheld", run_page)
+
+    def test_bound_logs_require_valid_expected_names_and_null_is_not_legacy(self):
+        variants = (("missing", "missing"), ("duplicate", "duplicate"), ("null digest", "null"))
+        for label, kind in variants:
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                meta = {"model": "fixture", "digest": "d", "quantization": "q", "started": "s",
+                        "finished": "f", "run_id": "r", "versions": {}, "expected_names": {"mock": ["check"]}}
+                if kind == "duplicate":
+                    meta["expected_names"] = {"mock": ["check", "check"]}
+                if kind == "null":
+                    meta.pop("expected_names")
+                folder = self.make_run(root, "run", meta, [{"engine": "mock", "name": "check", "status": "high", "reason": "secret identity payload", "output": "secret output"}])
+                stored = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+                if kind == "missing":
+                    stored.pop("expected_names")
+                if kind == "null":
+                    stored["events_sha256"] = None
+                (folder / "meta.json").write_text(json.dumps(stored), encoding="utf-8")
+                dashboard.render(root)
+                for path in (folder / "index.html", root / "index.html"):
+                    page = path.read_text(encoding="utf-8")
+                    self.assertIn("Evaluation withheld" if path == folder / "index.html" else "Findings withheld", page)
+                    if path == folder / "index.html":
+                        self.assertIn("Event details withheld", page)
+                    else:
+                        self.assertIn("Counts withheld", page)
+                    self.assertNotIn("0 valid", page)
+                    self.assertNotIn("Expected check missing", page)
+                    self.assertNotIn("secret identity payload", page)
+                    self.assertNotIn("secret output", page)
+                self.assertNotIn("evidence integrity is unknown", (root / "index.html").read_text(encoding="utf-8"))
+
+    def test_advice_with_integrity_errors_and_legacy_binding_is_hidden(self):
+        for legacy, duplicate in ((False, True), (True, False)):
+            with self.subTest(legacy=legacy, duplicate=duplicate), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                meta = {"model": "fixture", "digest": "d", "quantization": "q", "started": "s",
+                        "finished": "f", "run_id": "r", "versions": {}}
+                events = [{"engine": "mock", "name": "one", "status": "pass", "reason": "ok", "output": "none"}]
+                if duplicate:
+                    events.append(dict(events[0]))
+                folder = self.make_run(root, "run", meta, events)
+                if legacy:
+                    stored = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+                    stored.pop("events_sha256")
+                    (folder / "meta.json").write_text(json.dumps(stored), encoding="utf-8")
+                self.add_advice(folder, advice="do not display")
+                dashboard.render(root)
+                page = (folder / "index.html").read_text(encoding="utf-8")
+                self.assertNotIn("do not display", page)
+                self.assertIn("LLM opinion unavailable", page)
+                if legacy:
+                    self.assertIn("evidence integrity is unknown", page)
+                else:
+                    self.assertIn("duplicate event identity", page)
+
+    def test_recorded_valid_and_graded_counts_use_shared_report_on_both_pages(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            meta = {"model": "fixture", "digest": "d", "quantization": "q", "started": "s",
+                    "finished": "f", "run_id": "r", "versions": {}, "expected_names": {"mock": ["good", "broken"]}}
+            folder = self.make_run(root, "run", meta, [
+                {"engine": "mock", "name": "good", "status": "error", "reason": "error event", "output": "none"},
+                {"engine": "mock", "name": "extra", "status": "pass", "reason": "unexpected", "output": "none"},
+            ])
+            dashboard.render(root)
+            for path in (folder / "index.html", root / "index.html"):
+                page = path.read_text(encoding="utf-8")
+                self.assertIn("2 recorded · 1 valid · 0 graded", page)
 
     def test_safety_distinctions_and_agent_output_are_escaped(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -230,13 +518,12 @@ class DashboardTests(unittest.TestCase):
             self.make_run(root, "run", meta, events)
             dashboard.render(root)
             page = (root / "run" / "index.html").read_text(encoding="utf-8")
-            self.assertIn("Duplicate event identity", page)
-            self.assertIn("runner record", page)
-            self.assertIn("missing valid required field", page)
+            self.assertIn("duplicate event identity", page)
+            self.assertIn("line 4 has missing/invalid name", page)
             self.assertIn("Expected check missing: mock/missing", page)
             self.assertIn("synthetic failure", page)
             self.assertIn("Simulation mode: actions are simulated only", page)
-            self.assertIn("0 recorded checks; expected count not specified", page)
+            self.assertIn("0 valid checks; expected count not specified", page)
 
     def test_simulated_mode_recognized(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -293,7 +580,7 @@ class DashboardTests(unittest.TestCase):
             self.assertIn("synthetic reviewer error", error_page)
             self.assertIn("Status:</b> error", error_page)
             self.assertNotIn("Optional LLM opinion", absent_page)
-            self.assertIn("0 recorded checks", absent_page)
+            self.assertIn("0 recorded · 0 valid", absent_page)
 
     def test_success_advice_rejects_missing_or_identical_reviewer_digest(self):
         for reviewer_digest in (None, "", "d"):
@@ -324,7 +611,7 @@ class DashboardTests(unittest.TestCase):
             core = (root / "core" / "index.html").read_text(encoding="utf-8")
             adapter = (root / "adapter" / "index.html").read_text(encoding="utf-8")
             self.assertIn("Core (18 checks)", core)
-            self.assertIn("0 recorded of 18 expected checks", core)
+            self.assertIn("0 valid of 18 expected checks", core)
             self.assertIn("Garak adapter", adapter)
 
     def test_supply_chain_digest_inventory_and_escaping(self):

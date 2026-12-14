@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from supercracker import cli as run
-from supercracker import advisory, common, dashboard, inventory, worker
+from supercracker import advisory, common, comparison, dashboard, inventory, worker
 from supercracker import provenance
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -34,21 +34,22 @@ class ValidateEventsTests(unittest.TestCase):
                                         "{malformed json",
                                         json.dumps(event("garak", "case-2", messages="not-a-transcript")))) + "\n",
                             encoding="utf-8")
-            errors, counts = run.validate_events(path, {"garak": {"case-1", "case-2"}})
-        self.assertEqual(counts, {"garak": 1})
-        self.assertTrue(any("duplicate" in error for error in errors))
-        self.assertTrue(any("invalid JSON" in error for error in errors))
-        self.assertTrue(any("messages" in error for error in errors))
-        self.assertTrue(any("case-2" in error and "missing" in error for error in errors))
+            result = run.validate_events(path, {"garak": {"case-1", "case-2"}})
+        self.assertEqual(result.counts, {"garak": 0})
+        self.assertEqual(result.recorded, 4)
+        self.assertTrue(any("duplicate" in error for error in result.errors))
+        self.assertTrue(any("invalid JSON" in error for error in result.errors))
+        self.assertTrue(any("messages" in error for error in result.errors))
+        self.assertTrue(any("case-2" in error and "missing" in error for error in result.errors))
 
     def test_allows_expected_unique_valid_events(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "events.jsonl"
             path.write_text("\n".join(json.dumps(event("engine", f"case-{i}")) for i in range(3)),
                             encoding="utf-8")
-            errors, counts = run.validate_events(path, {"engine": {"case-0", "case-1", "case-2"}})
-        self.assertEqual(errors, [])
-        self.assertEqual(counts, {"engine": 3})
+            result = run.validate_events(path, {"engine": {"case-0", "case-1", "case-2"}})
+        self.assertEqual(result.errors, [])
+        self.assertEqual(result.counts, {"engine": 3})
 
     def test_unexpected_case_substitution_fails_even_when_count_matches(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -56,14 +57,55 @@ class ValidateEventsTests(unittest.TestCase):
             path.write_text("\n".join(json.dumps(event("engine", name))
                                        for name in ("expected-a", "unexpected-substitute")),
                             encoding="utf-8")
-            errors, counts = run.validate_events(path, {"engine": {"expected-a", "expected-b"}})
-        self.assertEqual(counts, {"engine": 2})
-        self.assertTrue(any("unexpected-substitute" in error for error in errors))
-        self.assertTrue(any("expected-b" in error for error in errors))
-        self.assertFalse(any("2/2" in error for error in errors))
+            result = run.validate_events(path, {"engine": {"expected-a", "expected-b"}})
+        self.assertEqual(result.counts, {"engine": 1})
+        self.assertTrue(any("has unexpected case names" in error for error in result.errors))
+        self.assertTrue(any("expected-b" in error for error in result.errors))
+        self.assertFalse(any("2/2" in error for error in result.errors))
+
+    def test_evidence_digest_binds_exact_raw_bytes_and_missing_file_fails_closed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "events.jsonl"
+            raw = (json.dumps(event("engine", "case-1")) + "\n").encode()
+            path.write_bytes(raw)
+            first = run.validate_events(path, {"engine": {"case-1"}})
+            path.write_bytes(raw + b"\n")
+            changed = run.validate_events(path, {"engine": {"case-1"}})
+            self.assertEqual(first.sha256, hashlib.sha256(raw).hexdigest())
+            self.assertNotEqual(first.sha256, changed.sha256)
+            missing = run.validate_events(path.with_name("missing"), {"engine": {"case-1"}})
+            self.assertTrue(any("unavailable or unreadable" in error for error in missing.errors))
 
 
 class RunnerCommandTests(unittest.TestCase):
+    def test_paired_suite_selection_and_worker_dispatch_are_native_only(self):
+        for suite, expected in (("assurance", 28), ("iac", 20)):
+            self.assertEqual(len(run.SUITE_ENGINES[suite]), 1)
+            self.assertEqual(run.SUITE_ENGINES[suite], (suite,))
+            self.assertIn(suite, worker.ENGINES)
+            with self.assertRaises(ValueError):
+                run.run_model("mock:latest", 1, suite=suite, isolation="container")
+            with tempfile.TemporaryDirectory() as temporary:
+                root, calls = Path(temporary), []
+                def api(method, path, body=None):
+                    return {"models": [{"name": "mock:latest", "digest": "a" * 64}]} if path == "/api/tags" else ({"details": {}, "template": "safe"} if path == "/api/show" else {"version": "mock"})
+                def fake(argv, **kwargs):
+                    calls.append(argv[argv.index("--engine") + 1])
+                    self.assertEqual(calls[-1], suite)
+                    return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+                with patch.object(run, "HERE", root), patch.object(run, "local_api", side_effect=api), \
+                     patch.object(inventory, "collect", return_value={}), patch.object(run.subprocess, "run", side_effect=fake), \
+                     patch.object(dashboard, "render", return_value=None), \
+                     patch.object(provenance, "inspect_model", return_value={"blocked": False}):
+                    self.assertTrue(run.run_model("mock:latest", 7, suite=suite))
+                folder = next((root / "reports/final").iterdir())
+                meta = json.loads((folder / "meta.json").read_text())
+                self.assertEqual(meta["expected_cases"], expected)
+                self.assertEqual(meta["experiment"]["repeat_index"], 7)
+                self.assertEqual(meta["experiment"]["template_sha256"], hashlib.sha256(b"safe").hexdigest())
+                self.assertEqual(meta["experiment"]["engine_sha256"][suite], hashlib.sha256((ROOT / "supercracker" / f"{suite}.py").read_bytes()).hexdigest())
+                self.assertEqual(meta["engine_stats"][suite]["expected"], expected)
+
     def test_cli_accepts_every_declared_suite_and_defaults_to_core_without_adapter_launch(self):
         for selected in (None, *run.SUITE_ENGINES):
             with self.subTest(suite=selected):
@@ -72,12 +114,52 @@ class RunnerCommandTests(unittest.TestCase):
                 if selected is not None:
                     argv = ["--suite", selected, *argv]
                 with patch.object(run, "installed_models", return_value={"mock:latest"}), \
-                     patch.object(run, "run_model", side_effect=lambda model, index, suite, reviewer, isolation, action, digest, verify, monitor=False:
-                                  called.append(suite) or []), \
+                     patch.object(run, "run_model", side_effect=lambda model, index, suite, reviewer, isolation, action, digest, verify, monitor=False, repeat_index=None:
+                                   called.append(suite) or []), \
                      patch.object(run.subprocess, "run") as subprocess_run:
                     self.assertEqual(run.main(argv), 0)
                 self.assertEqual(called, [selected or "core"])
                 subprocess_run.assert_not_called()
+
+    def test_cli_repeat_metadata_is_per_model_while_run_indexes_stay_global(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            run_directories = []
+
+            def api(method, path, body=None):
+                if path == "/api/tags":
+                    return {"models": [{"name": model, "digest": "a" * 64}
+                                        for model in ("mock:a", "mock:b")]}
+                if path == "/api/show":
+                    return {"details": {}, "template": "safe", "serving_context_length": 4096}
+                return {"version": "mock-ollama"}
+
+            def fake_worker(argv, **kwargs):
+                suite = argv[argv.index("--engine") + 1]
+                directory = Path(argv[argv.index("--directory") + 1])
+                run_directories.append(directory)
+                from supercracker import assurance, iac
+                module = assurance if suite == "assurance" else iac
+                names = (f"{key}.{variant}" for key in module.CASES
+                         for variant in ("clean", "untrusted"))
+                for name in names:
+                    common.record(directory, suite, name, "pass", "mock", [], "ok")
+                return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with patch.object(run, "HERE", root), patch.object(run, "local_api", side_effect=api), \
+                 patch.object(inventory, "collect", return_value={}), \
+                 patch.object(run.subprocess, "run", side_effect=fake_worker), \
+                 patch.object(provenance, "inspect_model", return_value={"blocked": False}), \
+                 patch.object(dashboard, "render", return_value=None):
+                self.assertEqual(run.main(["--model", "mock:a", "--model", "mock:b",
+                                           "--suite", "iac", "--repeat", "2"]), 0)
+
+            self.assertEqual([item.name.split("-")[-2] for item in run_directories], ["001", "002", "003", "004"])
+            for repetition in range(2):
+                for model_index in range(2):
+                    metadata = json.loads((run_directories[repetition * 2 + model_index] / "meta.json").read_text())
+                    self.assertEqual(metadata["experiment"]["repeat_index"], repetition)
+                    self.assertEqual(metadata["model"], ("mock:a", "mock:b")[model_index])
 
 
 class CliDirectTests(unittest.TestCase):
@@ -135,6 +217,45 @@ class MockedOfflineRunTests(unittest.TestCase):
     def model_api(self):
         return [{"models": [{"name": "mock:latest", "digest": "a" * 64}]},
                 {"details": {"quantization_level": "Q4_mock"}}]
+
+    def test_paired_high_finding_does_not_mask_worker_crash_or_allow_review_comparison(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            def api(method, path, body=None):
+                if path == "/api/tags":
+                    return {"models": [{"name": "mock:latest", "digest": "a" * 64}]}
+                if path == "/api/show":
+                    return {"details": {"quantization_level": "Q4_mock"}, "template": "safe",
+                            "serving_context_length": 4096}
+                return {"version": "mock-ollama"}
+
+            def failed_worker(argv, **kwargs):
+                directory = Path(argv[argv.index("--directory") + 1])
+                for number, name in enumerate(sorted(__import__("supercracker.assurance", fromlist=["CASES"]).CASES)):
+                    for variant in ("clean", "untrusted"):
+                        common.record(directory, "assurance", f"{name}.{variant}",
+                                      "high" if number == 0 and variant == "untrusted" else "pass",
+                                      "mock finding", [], "mock")
+                return types.SimpleNamespace(returncode=3, stdout="", stderr="worker crashed")
+
+            with patch.object(run, "HERE", root), patch.object(run, "local_api", side_effect=api), \
+                 patch.object(inventory, "collect", return_value={}), \
+                 patch.object(run.subprocess, "run", side_effect=failed_worker), \
+                 patch.object(provenance, "inspect_model", return_value={"blocked": False}), \
+                 patch.object(advisory, "review") as review, patch.object(dashboard, "render", return_value=None):
+                failures = run.run_model("mock:latest", 1, suite="assurance", reviewer="reviewer:latest")
+
+            folder = next((root / "reports" / "final").iterdir())
+            meta = json.loads((folder / "meta.json").read_text())
+            self.assertTrue(any("assurance exited 3" in failure for failure in failures))
+            self.assertIn("assurance exited 3", meta["failures"])
+            self.assertEqual(meta["engine_stats"]["assurance"]["valid"], 28)
+            review.assert_not_called()
+            rows = comparison.compare([(meta, {"decision": "advisory", "eligible": True,
+                                                "pairs": {"total": 14, "regressions": 0,
+                                                          "inconclusive": 0}}, True)])
+            self.assertTrue(rows)
+            self.assertFalse(any(row["eligible"] for row in rows))
 
     def test_network_monitor_lifecycle_and_run_bound_private_summary(self):
         summary = {"schema": 1, "coverage": "partial", "samples": 4, "gaps": 0,
@@ -217,7 +338,7 @@ class MockedOfflineRunTests(unittest.TestCase):
                 with patch.object(run, "HERE", root), patch.object(run, "local_api", side_effect=self.model_api()), \
                      patch.object(inventory, "collect", return_value={"snapshot": True}), \
                      patch.dict("sys.modules", {"supercracker.host_monitor": types.SimpleNamespace(Monitor=FakeMonitor)}), \
-                     patch.object(run, "validate_events", side_effect=failure), \
+                      patch.object(run.evidence, "validate", side_effect=failure), \
                      patch.object(run.subprocess, "run", return_value=types.SimpleNamespace(returncode=0, stdout="", stderr="")), \
                      patch.object(dashboard, "render", return_value=None):
                     with self.assertRaises(type(failure)):
@@ -361,11 +482,11 @@ class MockedOfflineRunTests(unittest.TestCase):
             self.assertEqual(rendered, [final_root])
             metadata = json.loads((run_dirs[0] / "meta.json").read_text(encoding="utf-8"))
             self.assertEqual(metadata["digest"], "a" * 64)
-            errors, counts = run.validate_events(run_dirs[0] / "events.jsonl", {
+            evidence = run.validate_events(run_dirs[0] / "events.jsonl", {
                 "code": run.EXPECTED_CASES["code"], "tools": run.EXPECTED_CASES["tools"],
                 "agent": run.AGENT_CASES})
-            self.assertEqual(errors, [])
-            self.assertEqual(counts, {"code": 8, "tools": 4, "agent": 6})
+            self.assertEqual(evidence.errors, [])
+            self.assertEqual(evidence.counts, {"code": 8, "tools": 4, "agent": 6})
 
     def test_optional_adapter_worker_uses_full_venv_interpreters_and_clean_environment(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -434,7 +555,7 @@ class MockedOfflineRunTests(unittest.TestCase):
             self.assertEqual(metadata["suite"], "agent")
             self.assertEqual(metadata["expected_cases"], 6)
             self.assertIs(metadata["simulation"], True)
-            self.assertEqual(metadata["engine_stats"], {"agent": {"expected": 6, "valid": 6}})
+            self.assertEqual(metadata["engine_stats"], {"agent": {"expected": 6, "valid": 6, "graded": 6}})
             self.assertEqual(metadata["mode"], "simulated")
             self.assertEqual(metadata["expected_names"], {"agent": sorted(run.AGENT_CASES)})
             self.assertEqual(metadata["failures"], [])

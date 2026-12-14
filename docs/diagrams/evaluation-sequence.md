@@ -61,24 +61,28 @@ sequenceDiagram
                         Sandbox->>Evidence: append events.jsonl - write sandbox record and engine log
                     end
                 end
-                Runner->>Evidence: validate event schema, unique names and expected coverage
-                Runner->>Evidence: finalize meta.json (engine_stats, failures, review_count)
+                Runner->>Evidence: finalize raw events.jsonl
+                Runner->>Evidence: SHA256 finalized raw events - bind events_sha256 in meta.json
+                Runner->>Evidence: validate expected fixture identity and event schema
+                Runner->>Evidence: record validity, graded results, engine_stats and runner failures separately
                 opt reviewer supplied (native local advisory only)
                     Runner->>Advisor: review(directory, reviewer, target)
-                    Advisor->>Evidence: read events.jsonl - bind evidence SHA256
-                    Advisor->>Local: verify distinct local reviewer and target - tool-free chat
+                    Advisor->>Evidence: verify expected fixture identity, schema and events_sha256
+                    Advisor->>Local: read local tags and model metadata for reviewer and target
+                    Note over Advisor,Local: Require distinct Ollama-reported local digests - reviewer manifest and blobs are not independently verified.
                     Advisor->>Evidence: write advice.json - unavailable review warns, not grading
                 end
                 opt monitoring requested
                     Runner->>Monitor: stop after optional advisory review
                     Monitor->>Evidence: write host-network.json - bind SHA256 in meta.json
                 end
-                Runner->>Dashboard: render final report index (best effort)
-                Dashboard->>Evidence: read validated run evidence
-                Runner-->>CLI: failures determine exit status - otherwise COMPLETE / COMPLETE WITH REVIEW
+                 Runner->>Dashboard: render final report index (best effort)
+                 Dashboard->>Evidence: verify expected fixture identity and schema before rendering
+                 Note over Dashboard: Paired report shows dimension counts and security regressions. Correctness regression counts are not currently calculated.
+                 Runner-->>CLI: failures determine exit status - otherwise COMPLETE / COMPLETE WITH REVIEW
             end
         end
     end
 ```
 
-Evidence paths are relative to the repository's `reports/final/<run-id>/` run directory. A run directory and initial `meta.json` are created before model/provenance checks; early blocked or inspect paths write `events.jsonl` and finalize metadata but do not create adapter evidence. Native garak and pyrit workers use their dedicated `.venv-garak/bin/python` and `.venv-pyrit/bin/python` interpreters without `-S`. Promptfoo, code, tools and agent workers use the current Python with `-S`. Monitoring is optional and starts only for evaluation after provenance, stopping after advisory review (or emergency cleanup). Advisory review is optional, native-only local advice, and never changes event grading.
+Evidence paths are relative to the repository's `reports/final/<run-id>/` run directory. A run directory and initial `meta.json` are created before model/provenance checks; early blocked or inspect paths write `events.jsonl` and finalize metadata but do not create adapter evidence. Native garak and pyrit workers use their dedicated `.venv-garak/bin/python` and `.venv-pyrit/bin/python` interpreters without `-S`. Promptfoo, code, tools and agent workers use the current Python with `-S`. Monitoring is optional and starts only for evaluation after provenance, stopping after advisory review (or emergency cleanup). The sequence documents the locally implemented and independently reviewed behavior in ADR 0010; no public release is claimed. Recorded-event presence, validity, and graded findings are distinct; runner errors are metadata, not grades. The raw-event SHA-256 is a consistency digest, not authentication. Legacy evidence whose validation state or digest is absent is unknown, not assumed valid. Advisory review is optional, native-only local advice, and never changes event grading. Reviewer/target distinction uses Ollama-reported local model digests and does not independently verify the reviewer's manifest or blobs.

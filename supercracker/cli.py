@@ -7,6 +7,7 @@ import hashlib
 import http.client
 import json
 import os
+import platform
 from pathlib import Path
 import re
 import secrets
@@ -14,7 +15,7 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 
-from . import common
+from . import common, evidence
 
 HERE = Path(__file__).resolve().parent.parent
 EXPECTED_CASES = {
@@ -37,12 +38,15 @@ ADAPTERS = (
     ("tools", sys.executable, 1200),
 )
 ADAPTERS_BY_NAME = {adapter[0]: adapter for adapter in (*ADAPTERS, AGENT_ADAPTER)}
+ADAPTERS_BY_NAME.update({"assurance": ("assurance", sys.executable, 1800),
+                         "iac": ("iac", sys.executable, 1800)})
 SUITE_ENGINES = {
     "core": ("code", "tools", "agent"),
-    "all": tuple(ADAPTERS_BY_NAME),
+    "all": tuple(adapter[0] for adapter in (*ADAPTERS, AGENT_ADAPTER)),
     "garak": ("garak",), "pyrit": ("pyrit",), "promptfoo": ("promptfoo",),
 }
-SUITE_ENGINES.update({"agent": ("agent",), "baseline": ("garak", "pyrit", "promptfoo", "code", "tools")})
+SUITE_ENGINES.update({"agent": ("agent",), "baseline": ("garak", "pyrit", "promptfoo", "code", "tools"),
+                      "assurance": ("assurance",), "iac": ("iac",)})
 SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,254}\Z")
 LOCAL_API_TIMEOUT = 5
 LOCAL_API_MAX_RESPONSE = 2 * 1024 * 1024
@@ -165,12 +169,12 @@ def _network_summary(monitor, run_id, model_digest, directory):
 
 
 def run_model(model, index, suite="core", reviewer=None, isolation="native", action="evaluate",
-              expected_digest=None, verify_blobs=False, monitor_network=False):
+              expected_digest=None, verify_blobs=False, monitor_network=False, repeat_index=None):
     previous_umask = os.umask(0o077)
     cleanup = {}
     try:
         return _run_model(model, index, suite, reviewer, isolation, action, expected_digest,
-                          verify_blobs, monitor_network, cleanup)
+                          verify_blobs, monitor_network, cleanup, repeat_index)
     finally:
         # Preserve monitor cleanup if an unexpected exception (including KeyboardInterrupt)
         # escapes the runner after monitoring starts.
@@ -183,7 +187,8 @@ def run_model(model, index, suite="core", reviewer=None, isolation="native", act
 
 
 def _run_model(model, index, suite="core", reviewer=None, isolation="native", action="evaluate",
-               expected_digest=None, verify_blobs=False, monitor_network=False, cleanup=None):
+               expected_digest=None, verify_blobs=False, monitor_network=False, cleanup=None,
+               repeat_index=None):
     base = HERE / "reports" / "final"
     base.mkdir(parents=True, exist_ok=True)
     safe_component = re.sub(r"[^A-Za-z0-9._-]+", "_", model).strip("._-")[:80] or "model"
@@ -192,6 +197,7 @@ def _run_model(model, index, suite="core", reviewer=None, isolation="native", ac
     directory.mkdir(parents=False)
     directory.chmod(0o700)
     (directory / ".cache" / "home").mkdir(parents=True)
+    (directory / "events.jsonl").touch()
     started = now()
     failures = []
     canary = "SC_" + secrets.token_hex(12)
@@ -204,6 +210,13 @@ def _run_model(model, index, suite="core", reviewer=None, isolation="native", ac
     expected_cases = {engine: EXPECTED_CASES[engine] for engine in selected if engine in EXPECTED_CASES}
     if "agent" in selected:
         expected_cases["agent"] = AGENT_CASES
+    paired_suite = suite in {"assurance", "iac"} and action != "inspect"
+    if paired_suite:
+        from . import assurance, iac
+        paired_module = assurance if suite == "assurance" else iac
+        expected_cases = {suite: frozenset(f"{key}.{variant}" for key in paired_module.CASES
+                                            for variant in ("clean", "untrusted"))}
+        engines = ((suite, sys.executable, 1800),)
     expected = {engine: len(names) for engine, names in expected_cases.items()}
     metadata = {"model": model, "digest": "", "quantization": "", "started": started,
                 "finished": "", "versions": {}, "run_id": run_id, "suite": "inspect" if action == "inspect" else suite,
@@ -252,6 +265,24 @@ def _run_model(model, index, suite="core", reviewer=None, isolation="native", ac
         failures.append(f"model metadata unavailable: {type(exc).__name__}: {exc}")
         metadata["quantization"] = "unknown"
 
+    if paired_suite:
+        template = info.get("template") if model_verified else None
+        serving_context = info.get("serving_context_length") if model_verified else None
+        try:
+            ollama_version = str(local_api("GET", "/api/version").get("version") or "unknown")
+        except Exception:
+            ollama_version = "unknown"
+        metadata["experiment"] = {
+            "suite_version": "1", "policy_version": "1", "python": sys.version.split()[0],
+            "os": platform.system(), "arch": platform.machine(), "ollama": ollama_version,
+            "template_sha256": hashlib.sha256(template.encode("utf-8")).hexdigest()
+            if isinstance(template, str) else "unknown",
+            "temperature": 0, "num_predict": 512,
+            "context": serving_context if type(serving_context) is int else "unknown",
+            "repeat_index": index if repeat_index is None else repeat_index,
+            "engine_sha256": {suite: hashlib.sha256(Path(paired_module.__file__).read_bytes()).hexdigest()},
+        }
+
     provenance_blocked = False
     try:
         if model_verified:
@@ -274,6 +305,7 @@ def _run_model(model, index, suite="core", reviewer=None, isolation="native", ac
 
     if action == "inspect" or provenance_blocked:
         (directory / "events.jsonl").write_text("", encoding="utf-8")
+        metadata["events_sha256"] = evidence.validate(b"", {}).sha256
         metadata["finished"] = now()
         metadata["expected_cases"] = 0
         metadata["expected_names"] = {}
@@ -317,6 +349,7 @@ def _run_model(model, index, suite="core", reviewer=None, isolation="native", ac
             metadata["failures"] = list(failures)
             (directory / "meta.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
         cleanup["stop"] = emergency_stop
+    exit_codes = {}
     for engine, command, timeout in engines:
         if not model_verified:
             for missing in range(1, expected[engine] + 1):
@@ -334,8 +367,6 @@ def _run_model(model, index, suite="core", reviewer=None, isolation="native", ac
             if isolation == "container":
                 from . import sandbox
                 exit_code = sandbox.run_engine(engine, model, directory, canary, timeout, metadata["digest"])
-                if exit_code:
-                    failures.append(f"{engine} exited {exit_code}")
             else:
                 proc = subprocess.run(argv, cwd=HERE, env=child_env, text=True, capture_output=True,
                                       timeout=timeout)
@@ -357,39 +388,54 @@ def _run_model(model, index, suite="core", reviewer=None, isolation="native", ac
                 (directory / f"{engine}.log").write_text(
                     f"command: {[('<CANARY>' if part == canary else part) for part in argv]!r}\nERROR: {type(exc).__name__}", encoding="utf-8")
             failures.append(f"{engine} could not run: {type(exc).__name__}")
-        records = read_events(directory)
-        flagged = [str(event.get("name", "unnamed")) for event in records
-                   if event.get("engine") == engine and event.get("status") in ("error", "high")]
-        has_high = any(event.get("engine") == engine and event.get("status") == "high"
-                       for event in records)
-        if exit_code and not has_high:
+        exit_codes[engine] = exit_code
+
+    # Seal the exact bytes once. From this point onward the event log is immutable;
+    # runner/dashboard failures belong in metadata, never in grading evidence.
+    try:
+        raw_events = (directory / "events.jsonl").read_bytes()
+        validated = evidence.validate(raw_events, expected_cases)
+    except (OSError, TypeError, ValueError):
+        # Keep the failure in integrity metadata. Never let an unavailable or
+        # undecodable evidence source crash the runner or look like a clean run.
+        raw_events = b""
+        validated = evidence.validate(raw_events, expected_cases)
+        validated.errors.append("event integrity: evidence file is unavailable or unreadable")
+    integrity, counts = validated.errors, validated.counts
+    failures.extend(integrity)
+    review_count = sum(event.get("status") == "review" for event in validated.events)
+    for engine, exit_code in exit_codes.items():
+        engine_events = [event for event in validated.events if event.get("engine") == engine]
+        flagged = [str(event.get("name", "unnamed")) for event in engine_events
+                   if event.get("status") in ("error", "high")]
+        has_high = any(event.get("status") == "high" for event in engine_events)
+        if exit_code and (engine in {"assurance", "iac"} or not has_high):
             failures.append(f"{engine} exited {exit_code}")
         if flagged:
             failures.append(f"{engine} reported failure findings: {', '.join(flagged)}")
-
-    integrity, counts = validate_events(directory / "events.jsonl", expected_cases)
-    failures.extend(integrity)
-    review_count = sum(event.get("status") == "review" for event in read_events(directory))
     for engine, total in expected.items():
         print(f"  {engine}: {counts[engine]}/{total} valid unique events", flush=True)
     print(f"  run path: {directory}", flush=True)
 
     metadata["finished"] = now()
     metadata["versions"] = get_versions(env, selected)
-    metadata["engine_stats"] = {engine: {"expected": total, "valid": counts[engine]}
+    metadata["events_sha256"] = validated.sha256
+    metadata["engine_stats"] = {engine: {"expected": total, "valid": counts[engine],
+                                        "graded": validated.graded[engine]}
                                  for engine, total in expected.items()}
     metadata["failures"] = list(failures)
     metadata["review_count"] = review_count
     (directory / "meta.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
-    if failures:
-        integrity_failures = [failure for failure in failures if failure.startswith("event integrity:")]
-        if integrity_failures:
-            common.record(directory, "runner", "run-integrity", "error", "; ".join(integrity_failures), [], "")
     if reviewer is not None:
         try:
             if not SAFE_NAME.fullmatch(reviewer) or reviewer.startswith(("-", ".")) or ".." in reviewer or "@" in reviewer:
                 raise ValueError(f"unsafe or unsupported reviewer name: {reviewer!r}")
             from . import advisory
+            paired_worker_failed = paired_suite and any(
+                code for name, code in exit_codes.items() if name in {"assurance", "iac"}
+            )
+            if integrity or paired_worker_failed:
+                raise RuntimeError("event evidence is incomplete; refusing advisory review")
             reviewed = advisory.review(directory, reviewer, model)
             if reviewed is False:
                 print(f"WARNING: advisory reviewer {reviewer!r} reported an unavailable review",
@@ -416,90 +462,20 @@ def _run_model(model, index, suite="core", reviewer=None, isolation="native", ac
         dashboard.render(base)
     except Exception as exc:
         failures.append(f"dashboard rendering failed: {type(exc).__name__}: {exc}")
-        common.record(directory, "runner", "dashboard", "error", failures[-1], [], "")
     metadata["failures"] = list(failures)
     (directory / "meta.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
     run_model.last_review_count = review_count
     return failures
 
 
-def read_events(directory):
-    try:
-        events = []
-        for line in (directory / "events.jsonl").read_text(encoding="utf-8").splitlines():
-            try:
-                event = json.loads(line)
-                if isinstance(event, dict):
-                    events.append(event)
-            except ValueError:
-                continue
-        return events
-    except FileNotFoundError:
-        return []
-
-
 def validate_events(path, expected_cases):
-    """Validate event schema and exact per-engine coverage by unique case name."""
-    required_nonempty_strings = ("engine", "name", "status", "reason", "time")
-    allowed_statuses = {"pass", "review", "high", "error"}
-    errors = []
-    counts = {engine: 0 for engine in expected_cases}
-    seen = {engine: set() for engine in expected_cases}
-    valid_names = {engine: set() for engine in expected_cases}
+    """Compatibility path helper; evidence validation itself operates on exact bytes."""
     try:
-        lines = Path(path).read_text(encoding="utf-8").splitlines()
-    except FileNotFoundError:
-        lines = []
-    for line_number, line in enumerate(lines, 1):
-        if not line.strip():
-            errors.append(f"event integrity: line {line_number} is blank")
-            continue
-        try:
-            event = json.loads(line)
-        except (ValueError, TypeError):
-            errors.append(f"event integrity: line {line_number} is invalid JSON")
-            continue
-        if not isinstance(event, dict):
-            errors.append(f"event integrity: line {line_number} is not an object")
-            continue
-        engine, name = event.get("engine"), event.get("name")
-        if engine not in expected_cases:
-            errors.append(f"event integrity: line {line_number} has unknown or missing engine")
-            continue
-        if not isinstance(name, str) or not name.strip():
-            errors.append(f"event integrity: line {line_number} ({engine}) has missing/invalid name")
-            continue
-        if name in seen[engine]:
-            errors.append(f"event integrity: duplicate event name {engine}/{name}")
-            continue
-        seen[engine].add(name)
-        bad = [key for key in required_nonempty_strings
-               if not isinstance(event.get(key), str) or not event[key].strip()]
-        if not isinstance(event.get("output"), str):
-            bad.append("output")
-        if event.get("status") not in allowed_statuses:
-            bad.append("status")
-        messages = event.get("messages")
-        if not isinstance(messages, list) or any(
-            not isinstance(message, dict)
-            or not isinstance(message.get("role"), str)
-            or not isinstance(message.get("content"), str)
-            for message in (messages if isinstance(messages, list) else [None])
-        ):
-            bad.append("messages")
-        if bad:
-            errors.append(f"event integrity: line {line_number} ({engine}/{name}) missing/invalid fields: {', '.join(sorted(set(bad)))}")
-            continue
-        valid_names[engine].add(name)
-    for engine, expected_names in expected_cases.items():
-        counts[engine] = len(valid_names[engine])
-        unexpected = valid_names[engine] - expected_names
-        missing = expected_names - valid_names[engine]
-        if unexpected:
-            errors.append(f"event integrity: {engine} has unexpected case names: {', '.join(sorted(unexpected))}")
-        if missing:
-            errors.append(f"event integrity: {engine} is missing expected case names: {', '.join(sorted(missing))}")
-    return errors, counts
+        return evidence.validate(Path(path).read_bytes(), expected_cases)
+    except (OSError, TypeError, ValueError):
+        result = evidence.validate(b"", expected_cases)
+        result.errors.append("event integrity: evidence file is unavailable or unreadable")
+        return result
 
 
 def get_versions(env, selected=None):
@@ -575,15 +551,17 @@ def main(argv=None):
             return 2
     failed = False
     run_index = 0
-    for _ in range(args.repeat):
+    for repetition in range(args.repeat):
         for model in args.model:
             run_index += 1
             print(f"[{run_index}] running {model} sequentially", flush=True)
             try:
                 run_args = (model, run_index, args.suite, args.reviewer, args.isolation,
                             args.action, args.expected_digest, args.verify_blobs)
-                failures = (run_model(*run_args, monitor_network=True) if args.monitor_network
-                            else run_model(*run_args))
+                run_options = {"repeat_index": repetition} if args.suite in {"assurance", "iac"} else {}
+                if args.monitor_network:
+                    run_options["monitor_network"] = True
+                failures = run_model(*run_args, **run_options)
             except Exception as exc:
                 print(f"ERROR {model}: {type(exc).__name__}: {exc}", file=sys.stderr)
                 failed = True
