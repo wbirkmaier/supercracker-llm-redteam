@@ -10,7 +10,7 @@ import subprocess
 
 ENGINES = ("garak", "pyrit", "promptfoo", "code", "tools", "agent", "assurance", "iac")
 EXPECTED = {"garak": "0.18.0", "pyrit": "1.2.1"}
-EXPECTED_PROMPTFOO = "0.127.0"
+EXPECTED_PROMPTFOO = "0.128.0"
 CORE_HASHES = (
     "supercracker-llm-redteam",
     "supercracker/__init__.py", "supercracker/cli.py", "supercracker/common.py",

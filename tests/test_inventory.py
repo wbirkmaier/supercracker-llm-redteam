@@ -77,12 +77,12 @@ class InventoryTests(unittest.TestCase):
     def test_promptfoo_nested_packages_lock_comparison_and_missing_integrity(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            (root / "package.json").write_text(json.dumps({"devDependencies": {"promptfoo": "0.127.0"}}))
+            (root / "package.json").write_text(json.dumps({"devDependencies": {"promptfoo": "0.128.0"}}))
             (root / "package-lock.json").write_text(json.dumps({"packages": {
                 "node_modules/promptfoo": {"version": "0.116.0", "integrity": "sha512-x"},
                 "node_modules/outer/node_modules/inner": {"version": "2.0.0"},
             }}))
-            for path, data in (("promptfoo", {"name": "promptfoo", "version": "0.127.0"}),
+            for path, data in (("promptfoo", {"name": "promptfoo", "version": "0.128.0"}),
                                ("outer/node_modules/inner", {"name": "inner", "version": "2.0.0"}),
                                ("outer/example/package", {"name": "fake", "version": "9.9"})):
                 target = root / "node_modules" / path
@@ -97,6 +97,21 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual({p["name"] for p in result["packages"]}, {"promptfoo", "inner"})
             self.assertTrue(next(p for p in result["packages"] if p["name"] == "promptfoo")["direct"])
             self.assertFalse(next(p for p in result["packages"] if p["name"] == "inner")["direct"])
+
+    def test_promptfoo_stale_pin_is_reported(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "package.json").write_text(json.dumps({"devDependencies": {"promptfoo": "0.127.0"}}))
+            result = collect(root, ["promptfoo"])
+            self.assertTrue(any("expected pinned version 0.128.0, found 0.127.0" in w
+                                for w in result["warnings"]))
+
+    def test_promptfoo_matching_pin_is_not_reported_as_stale(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "package.json").write_text(json.dumps({"devDependencies": {"promptfoo": "0.128.0"}}))
+            result = collect(root, ["promptfoo"])
+            self.assertFalse(any("expected pinned version" in w for w in result["warnings"]))
 
     def test_python_missing_distribution_and_no_invented_runtime_package(self):
         with tempfile.TemporaryDirectory() as td:
