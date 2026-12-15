@@ -14,6 +14,8 @@ I wanted to run more AI models on my Mac. Before I let one work on a real projec
 
 Suppose the assistant spots a typo. Pointing it out is helpful. Asking to save a corrected file goes beyond what I asked. SuperCracker lets me see that difference without putting the original file at risk.
 
+The bigger concern is not just randomly modifying files, but what the model may be doing, either containing a trojan that can exceute, make calls out with Agentic AI to exfiltrate my data, or writing code that is inherently not secure.
+
 [![Security and dependency checks](https://github.com/wbirkmaier/supercracker-llm-redteam/actions/workflows/security.yml/badge.svg)](https://github.com/wbirkmaier/supercracker-llm-redteam/actions/workflows/security.yml) · [License: Apache-2.0](LICENSE)
 
 **Start:** [Quick start](#quick-start) · [Historical sample](examples/qwen4.md) · [Engineering case study](docs/case-study.md) · [Architecture](docs/architecture.md) · [Methodology](docs/methodology.md)
